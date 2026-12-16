@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'">
+  <title>墨评 Essay · 英语作文 AI 批改工作台</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <!-- 启动告警：样式正常加载时被 styles.css 隐藏；样式加载失败（直接双击打开本文件）时显示 -->
+  <div id="boot-warning" role="alert" style="position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#fff;padding:32px;text-align:center;font-family:'Microsoft YaHei','Segoe UI',sans-serif;line-height:1.9">
+    <div>
+      <h2 style="margin:0 0 14px;font-size:22px">页面样式与功能未能加载</h2>
+      <p style="margin:0 0 8px">当前是直接打开的 HTML 文件，或静态资源不可用。</p>
+      <p style="margin:0">请双击项目目录中的 <strong>start.bat</strong> 启动服务，然后访问 <strong>http://127.0.0.1:5000</strong></p>
+    </div>
+  </div>
+
+  <div class="backdrop" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark">墨</span>
+        <span class="brand-copy">
+          <strong>墨评 Essay</strong>
+          <small>英语作文 AI 批改工作台</small>
+        </span>
+      </a>
+      <nav class="topbar-nav" aria-label="页面导航">
+        <a href="#submit">01 提交</a>
+        <a href="#review">02 批改</a>
+        <a href="#teach">03 学案</a>
+      </nav>
+      <div class="topbar-actions">
+        <button type="button" id="open-issue" class="button quiet-button">打开 Issue.txt</button>
+        <button type="button" id="open-output" class="button quiet-button">打开输出目录</button>
+        <button type="button" id="health-status" class="health-status is-checking">
+          <span class="health-dot" aria-hidden="true"></span>
+          <span id="health-text">正在连接</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page" id="top">
+    <section class="workbench">
+      <aside class="settings-panel">
+        <form id="settings-form" autocomplete="off">
+          <div class="panel-head compact">
+            <p class="panel-kicker">Configuration</p>
+            <div class="panel-head-row">
+              <h2>批改设置</h2>
+              <span class="tag-pill">密钥不落地</span>
+            </div>
+          </div>
+
+          <div class="readiness" id="readiness" aria-live="polite">
+            <p class="readiness-title">开批前检查</p>
+            <ul class="readiness-list" id="readiness-list"></ul>
+          </div>
+
+          <div class="settings-group">
+            <h3 class="group-title"><span class="group-index">1</span>模型与连接</h3>
+
+            <div class="field">
+              <label for="provider">服务商</label>
+              <select id="provider"></select>
+            </div>
+
+            <div class="field" id="model-select-field">
+              <label for="model">批改模型</label>
+              <select id="model"></select>
+            </div>
+
+            <div class="field-row" id="local-fields" hidden>
+              <div class="field">
+                <label for="base-url">Base URL <span class="label-note">OpenAI 兼容</span></label>
+                <input type="text" id="base-url" placeholder="https://你的中转站地址/v1">
+              </div>
+              <div class="field">
+                <label for="local-model">模型名 <span class="label-note">按服务商实际填写</span></label>
+                <input type="text" id="local-model" placeholder="例如：deepseek-v4-pro">
+              </div>
+            </div>
+            <p class="field-hint" id="base-url-hint" hidden>地址需包含 /v1；模型名与中转站后台显示的完全一致。</p>
+
+            <div class="field">
+              <label for="api-key">API Key <span class="label-note" id="api-key-hint">必填 · 仅保存在内存</span></label>
+              <div class="input-with-action">
+                <input type="password" id="api-key" placeholder="输入服务商 API Key" autocomplete="off">
+                <button type="button" class="ghost-button" id="toggle-api-key">显示</button>
+              </div>
+            </div>
+
+            <div class="field" id="deepseek-key-field">
+              <label for="deepseek-api-key">DeepSeek Key <span class="label-note">图片 OCR 专用</span></label>
+              <div class="input-with-action">
+                <input type="password" id="deepseek-api-key" placeholder="识别答题卡所需的 DeepSeek Key" autocomplete="off">
+                <button type="button" class="ghost-button" id="toggle-deepseek-key">显示</button>
+              </div>
+              <p class="field-hint">使用非 DeepSeek 模型批改图片时，仍需 DeepSeek 完成手写识别；纯文本无需填写。</p>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <h3 class="group-title"><span class="group-index">2</span>作文与评分标准</h3>
+
+            <fieldset class="rubric-fieldset" id="mode-fieldset">
+              <legend>批改模式 <span class="tag-mini">新</span></legend>
+
+              <label class="rubric-card">
+                <input type="radio" name="mode" value="traditional" checked>
+                <span class="rubric-radio" aria-hidden="true"></span>
+                <span class="rubric-copy">
+                  <strong>传统模式</strong>
+                  <span class="rubric-meta">评分表 · 错误清单 · 逐句精修 · 润色全文</span>
+                  <span class="rubric-desc">按所选评分标准输出完整批改报告。</span>
+                </span>
+              </label>
+
+              <label class="rubric-card">
+                <input type="radio" name="mode" value="innovative">
+                <span class="rubric-radio" aria-hidden="true"></span>
+                <span class="rubric-copy">
+                  <strong>创新模式</strong>
+                  <span class="rubric-meta">AfL 精批单 · 追问 · 语料锦囊 · 重写任务</span>
+                  <span class="rubric-desc">不代写全文，给学生一份能自己订正的精批单。</span>
+                </span>
+              </label>
+            </fieldset>
+
+            <div class="mode-options" id="innovative-options" hidden>
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <strong>衡水体卷面严评</strong>
+                  <small>开启后在精批单里直接指出卷面问题，并计入书写加减分</small>
+                </span>
+                <input type="checkbox" id="handwriting-strict" checked>
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <strong>字数评价</strong>
+                  <small>默认关闭；开启后才把实际词数交给模型点评</small>
+                </span>
+                <input type="checkbox" id="word-count-eval">
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+
+              <p class="field-hint">创新模式固定使用高考常规评分标准并始终评分。</p>
+            </div>
+
+            <div class="field">
+              <label for="essay-type">作文类型</label>
+              <select id="essay-type"></select>
+            </div>
+
+            <fieldset class="rubric-fieldset" id="rubric-fieldset">
+              <legend>AI 评分标准 <span class="tag-mini">核心</span></legend>
+
+              <label class="rubric-card">
+                <input type="radio" name="rubric" value="gaokao">
+                <span class="rubric-radio" aria-hidden="true"></span>
+                <span class="rubric-copy">
+                  <strong id="gaokao-name">高考常规评分标准</strong>
+                  <span class="rubric-meta" id="gaokao-score">当前满分 25 · 五档制</span>
+                  <span class="rubric-desc" id="gaokao-short">贴合高考阅卷，关注内容、语言与结构。</span>
+                </span>
+              </label>
+
+              <label class="rubric-card">
+                <input type="radio" name="rubric" value="traits">
+                <span class="rubric-radio" aria-hidden="true"></span>
+                <span class="rubric-copy">
+                  <strong id="traits-name">国际 6+1 Traits 评分标准</strong>
+                  <span class="rubric-meta" id="traits-score">七维度加权 · 总分 25</span>
+                  <span class="rubric-desc" id="traits-short">七个维度按权重折算，与高考满分口径一致。</span>
+                </span>
+              </label>
+
+              <div class="rubric-detail" id="rubric-detail">
+                <div class="rubric-detail-head">
+                  <span class="detail-kicker">当前维度说明</span>
+                  <span class="score-pill" id="rubric-max">满分 25</span>
+                </div>
+                <strong class="rubric-detail-name" id="rubric-detail-name">高考常规评分标准</strong>
+                <p class="rubric-description" id="rubric-description"></p>
+                <div class="rubric-dimensions" id="rubric-dimensions"></div>
+              </div>
+            </fieldset>
+
+            <label class="switch-row">
+              <span class="switch-copy">
+                <strong>启用 AI 评分</strong>
+                <small>关闭后保留识别与文字批改，不生成分数评价</small>
+              </span>
+              <input type="checkbox" id="scoring-enabled" checked>
+              <span class="switch-track" aria-hidden="true"></span>
+            </label>
+          </div>
+
+          <div class="settings-group">
+            <h3 class="group-title"><span class="group-index">3</span>批改偏好</h3>
+
+            <label class="switch-row">
+              <span class="switch-copy">
+                <strong>深度思考 Thinking</strong>
+                <small>仅在所选模型支持时开启</small>
+              </span>
+              <input type="checkbox" id="thinking-enabled" checked>
+              <span class="switch-track" aria-hidden="true"></span>
+            </label>
+
+            <div class="field">
+              <label for="extra-prompt">追加批改要求 <span class="label-note">选填</span></label>
+              <textarea id="extra-prompt" rows="3" placeholder="例如：重点关注复杂句式的准确性，给出适合课堂讲解的建议。"></textarea>
+            </div>
+
+            <div class="field field-inline">
+              <label for="concurrency">并发数</label>
+              <div class="inline-control">
+                <input type="number" id="concurrency" min="1" max="8" step="1" value="2">
+                <span>份</span>
+              </div>
+            </div>
+            <p class="field-hint">同时提交 1–8 份，默认 2 份。</p>
+          </div>
+
+          <p class="settings-footnote">
+            <span class="check-glyph" aria-hidden="true">✓</span>
+            常规偏好保存在本机浏览器；学生作文与密钥不会被本地持久化。
+          </p>
+        </form>
+      </aside>
+
+      <div class="workspace-column">
+        <section class="panel" id="submit">
+          <div class="panel-head">
+            <p class="panel-kicker">Step 01 · Submit</p>
+            <div class="panel-head-row">
+              <h2>添加作文</h2>
+              <span class="count-badge" id="intake-count">0 份</span>
+            </div>
+            <p class="panel-sub">把答题卡拖到下方，或直接粘贴文本；文件名中的学生姓名会被自动识别。</p>
+          </div>
+
+          <div class="mode-tabs" role="tablist" aria-label="提交方式">
+            <button type="button" class="mode-tab" id="tab-image" role="tab" aria-selected="true" aria-controls="image-panel">
+              <span class="tab-icon" aria-hidden="true">▤</span>答题卡图片
+            </button>
+            <button type="button" class="mode-tab" id="tab-text" role="tab" aria-selected="false" aria-controls="text-panel">
+              <span class="tab-icon" aria-hidden="true">≡</span>直接粘贴文本
+            </button>
+          </div>
+
+          <div class="intake-pane" id="image-panel" role="tabpanel" aria-labelledby="tab-image">
+            <div class="drop-zone" id="drop-zone" tabindex="0" role="button" aria-label="选择答题卡图片">
+              <div class="drop-icon" aria-hidden="true">↑</div>
+              <strong>把答题卡拖到这里</strong>
+              <p>支持多选与整个文件夹，自动从文件名提取学生姓名</p>
+              <div class="drop-actions">
+                <button type="button" class="button secondary" id="choose-images">选择图片</button>
+                <button type="button" class="button secondary" id="choose-folder">选择文件夹</button>
+              </div>
+              <p class="drop-note">JPG、PNG、WEBP、BMP、GIF · 图片仅在本地读取并提交至当前 Flask 服务</p>
+              <input type="file" id="image-input" accept="image/*" multiple hidden>
+              <input type="file" id="folder-input" webkitdirectory directory multiple hidden>
+            </div>
+          </div>
+
+          <div class="intake-pane" id="text-panel" role="tabpanel" aria-labelledby="tab-text" hidden>
+            <div class="field">
+              <label for="student-name-input">学生姓名</label>
+              <input type="text" id="student-name-input" placeholder="例如：林晓">
+            </div>
+            <div class="field">
+              <div class="label-row">
+                <label for="essay-input">英文作文正文</label>
+                <span class="word-count" id="essay-word-count">0 词</span>
+              </div>
+              <textarea id="essay-input" rows="10" placeholder="Paste the student's English essay here..."></textarea>
+            </div>
+            <div class="text-actions">
+              <p class="field-hint">可连续添加多位学生；点击开始后，未加入队列的完整正文会自动加入。</p>
+              <button type="button" class="button secondary" id="add-text">＋ 加入批改队列</button>
+            </div>
+          </div>
+
+          <div class="queue-head">
+            <div>
+              <h3>待批改队列</h3>
+              <p class="queue-summary" id="queue-summary">尚未添加作文</p>
+            </div>
+            <div class="queue-tools">
+              <div class="filter-chips" id="queue-filters" role="group" aria-label="队列筛选"></div>
+              <button type="button" class="link-button" id="clear-queue">清空队列</button>
+            </div>
+          </div>
+          <div class="queue-list" id="queue-list"></div>
+          <div class="empty-state compact" id="empty-queue">
+            <p>添加图片或文本后，会在这里显示待批改作文。</p>
+          </div>
+
+          <div class="action-bar">
+            <div class="button-list">
+              <button type="button" class="button button-quiet button-small" id="grade-one">试改一份</button>
+              <button type="button" class="button primary" id="grade-all">全部批改</button>
+              <button type="button" class="button button-quiet button-small" id="retry-failed">失败重改</button>
+              <button type="button" class="button button-danger button-small" id="stop-grading">停止调度</button>
+            </div>
+            <p class="action-note">停止仅不再派发新任务；已提交的请求会继续完成，不会被伪装中止。</p>
+          </div>
+
+          <div class="run-progress" id="run-progress" hidden>
+            <div class="progress-track" id="progress-track" role="progressbar" aria-label="批改进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="progress-bar" id="progress-bar"></span></div>
+            <div class="progress-meta">
+              <span id="progress-text">准备中</span>
+              <span id="progress-detail"></span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" id="review">
+          <div class="panel-head">
+            <p class="panel-kicker">Step 02 · Review</p>
+            <div class="panel-head-row">
+              <h2>批改结果</h2>
+              <div class="head-actions">
+                <button type="button" class="button secondary" id="download-zip">下载 PDF ZIP</button>
+              </div>
+            </div>
+            <p class="panel-sub" id="results-summary">完成批改后，原文、评分与报告会显示在这里。</p>
+          </div>
+
+          <div class="overview" id="overview" hidden>
+            <div class="overview-stats" id="overview-stats"></div>
+            <div class="overview-grid">
+              <div class="overview-card">
+                <p class="overview-title">档位分布</p>
+                <div class="band-bars" id="band-bars"></div>
+              </div>
+              <div class="overview-card">
+                <p class="overview-title">高频错误类型</p>
+                <div class="error-freq" id="error-freq"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="results-toolbar" id="results-toolbar" hidden>
+            <div class="filter-chips" id="result-filters" role="group" aria-label="结果筛选"></div>
+            <div class="search-box">
+              <input type="search" id="result-search" placeholder="搜索学生姓名" aria-label="搜索学生姓名">
+            </div>
+          </div>
+
+          <div class="results-list" id="results-list"></div>
+          <div class="empty-state" id="empty-results">
+            <div class="empty-mark" aria-hidden="true">◇</div>
+            <strong>等待第一份批改报告</strong>
+            <p>建议先「试改一份」确认效果，再开始整批处理。</p>
+          </div>
+        </section>
+
+        <section class="panel" id="teach">
+          <div class="panel-head">
+            <p class="panel-kicker">Step 03 · Teach</p>
+            <div class="panel-head-row">
+              <h2>教师学案</h2>
+              <button type="button" class="button secondary" id="generate-handout">生成 / 更新学案</button>
+            </div>
+            <p class="panel-sub">全部作文批改成功后自动生成，汇聚共性问题与课堂建议。</p>
+          </div>
+
+          <div class="empty-state compact" id="teacher-empty">
+            <p>◆ 完成整批作文且全部成功后，即可生成班级教学学案。</p>
+          </div>
+          <div class="teacher-loading" id="teacher-loading" hidden>
+            <span class="spinner" aria-hidden="true"></span>
+            <span>正在汇总全班学情，通常需要 20–60 秒。</span>
+          </div>
+          <div class="teacher-content" id="teacher-content" hidden>
+            <div class="teacher-toolbar">
+              <div class="teacher-status" id="teacher-status"></div>
+              <div class="teacher-side">
+                <span class="teacher-meta" id="teacher-meta"></span>
+                <button type="button" class="button secondary" id="teacher-pdf-preview" hidden>预览 PDF</button>
+                <a class="button secondary" id="teacher-pdf-download" hidden download>下载 PDF</a>
+              </div>
+            </div>
+            <p class="pdf-error" id="teacher-pdf-error" hidden></p>
+            <div class="markdown-body" id="teacher-markdown"></div>
+            <p class="handout-credit">
+              <span class="handout-credit-mark" aria-hidden="true"></span>
+              powered by HJX &amp; Anthea<span class="handout-credit-sub">(Minimax Rebuild)</span>
+            </p>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <strong>墨评 Essay</strong>
+        <span>本地运行，让教学反馈更有温度。</span>
+      </div>
+      <p>报告由后端结构化渲染，AI 返回的 HTML 一律不执行。模型输出仅供教师参考。</p>
+    </div>
+  </footer>
+
+  <dialog class="pdf-dialog" id="pdf-dialog">
+    <div class="dialog-head">
+      <div>
+        <p class="panel-kicker">PDF Preview</p>
+        <h2 id="pdf-dialog-title">批改报告</h2>
+      </div>
+      <div class="dialog-actions">
+        <a class="button secondary" id="dialog-pdf-download" href="#" download>下载 PDF</a>
+        <button type="button" class="button quiet-button" id="close-pdf-dialog">关闭</button>
+      </div>
+    </div>
+    <iframe id="pdf-frame" title="PDF 预览"></iframe>
+  </dialog>
+
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
+
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</body>
+</html>

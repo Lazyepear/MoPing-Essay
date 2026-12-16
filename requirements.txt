@@ -1,0 +1,6 @@
+Flask>=3.0
+requests>=2.31
+Pillow>=10.0
+reportlab>=4.0
+pypdf>=3.16
+python-docx>=1.1
