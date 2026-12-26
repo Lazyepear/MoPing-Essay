@@ -34,11 +34,11 @@
     ['presentation', '呈现与格式', 'Presentation', '卷面、段落、格式与整体呈现是否清晰易读。']
   ];
   const HANDWRITING_FIELDS = [
+    ['slant', '倾斜度'],
+    ['spacing', '间隔'],
+    ['size', '字体大小'],
     ['roundness', '圆润度'],
-    ['word_spacing', '词间距'],
-    ['letter_size', '字号'],
-    ['case_size', '大小写'],
-    ['neatness', '整洁度']
+    ['corrections', '卷面涂改']
   ];
   const REPORT_TABS = [
     ['overview', '概览'],
@@ -121,6 +121,7 @@
       thinking_enabled: $('thinking-enabled').checked,
       handwriting_strict: $('handwriting-strict').checked,
       word_count_eval: $('word-count-eval').checked,
+      skill_level: $('skill-level') ? $('skill-level').value : 'full',
       concurrency
     };
     state.saved = settings;
@@ -402,7 +403,25 @@
     return checked && checked.value === 'innovative' ? 'innovative' : 'traditional';
   }
 
+  function essayTypeIsContinuation() {
+    const type = currentEssayType();
+    const name = asText(type && type.name);
+    const id = asText(type && type.id);
+    return name.includes('续写') || id.toLowerCase().includes('continu');
+  }
+
   function renderMode() {
+    // 创新模式只保留小作文：读后续写时禁用该选项并自动回到常规批改
+    const innovativeRadio = document.querySelector('input[name="mode"][value="innovative"]');
+    const continuation = essayTypeIsContinuation();
+    if (innovativeRadio) {
+      innovativeRadio.disabled = continuation;
+      innovativeRadio.title = continuation ? '读后续写不提供创新模式' : '';
+      if (continuation && innovativeRadio.checked) {
+        const traditional = document.querySelector('input[name="mode"][value="traditional"]');
+        if (traditional) traditional.checked = true;
+      }
+    }
     const innovative = currentMode() === 'innovative';
     $('innovative-options').hidden = !innovative;
     const scoring = $('scoring-enabled');
@@ -457,17 +476,16 @@
     const continuation = asText(type && type.name).includes('续写') || asText(type && type.id).toLowerCase().includes('continu');
     if (continuation) {
       return [
-        { id: 'content', name: '内容与衔接', english_name: 'Content', description: '情节延续是否合理，与原文及段首句衔接是否自然。' },
-        { id: 'language', name: '语言表达', english_name: 'Language', description: '词汇与语法是否准确、丰富，句式是否服务于表达。' },
-        { id: 'structure', name: '篇章结构', english_name: 'Organization', description: '段落层次、连贯性与故事完整性是否清晰。' },
-        { id: 'conventions', name: '写作规范', english_name: 'Conventions', description: '拼写、标点、词数与卷面是否符合高考要求。' }
+        { id: 'content', name: '内容与情节', english_name: 'Content & Plot', description: '题眼兑现、与原文设定一致、伏笔回收、情节推进与情感落点。' },
+        { id: 'coherence', name: '结构与衔接', english_name: 'Organization', description: '两段接缝、衔接手段、叙事结构完整度与首尾呼应。' },
+        { id: 'language', name: '语言表达', english_name: 'Language', description: '词汇准确与丰富、语法准确、句式多样、与原文风格协同。' }
       ];
     }
     return [
-      { id: 'content', name: '内容要点', english_name: 'Content', description: '是否覆盖题目要点，写作目的是否明确。' },
-      { id: 'language', name: '语言质量', english_name: 'Language', description: '词汇、语法与句式是否准确并有适当变化。' },
-      { id: 'structure', name: '连贯与结构', english_name: 'Organization', description: '信息组织是否清楚，衔接手段是否恰当。' },
-      { id: 'conventions', name: '格式与规范', english_name: 'Conventions', description: '文体格式、称呼落款、拼写标点与词数是否规范。' }
+      { id: 'content', name: '内容要点', english_name: 'Content', description: '要点齐全、隐含要点与支撑句。' },
+      { id: 'language', name: '语言表达', english_name: 'Language', description: '语法、词汇质感与句式变化。' },
+      { id: 'coherence', name: '结构衔接', english_name: 'Organization', description: '三段功能、要点顺序与连接词。' },
+      { id: 'format', name: '格式得体', english_name: 'Format', description: '称呼落款、语域、读者意识与礼貌共情。' }
     ];
   }
 
@@ -498,14 +516,31 @@
       dimensions = TRAITS_DIMENSIONS.map(([id, name, english_name, description]) => ({ id, name, english_name, description }));
     }
     if (!dimensions.length) dimensions = gaokaoDimensions();
-    dimensions.forEach((dimension) => {
+    const appendDimension = (dimension) => {
       const item = el('div', 'dimension-item');
       const title = el('strong', '', dimension.name || dimension.id || '评分维度');
       if (dimension.english_name) title.append(el('span', '', dimension.english_name));
       item.append(title);
       item.append(el('p', '', dimension.description || '按当前评分标准综合评价。'));
       list.append(item);
-    });
+    };
+    // 小作文有两张维度表（交际型 / 思辨型），都列出来，避免只看到其中一张
+    const type = currentEssayType();
+    const typeKey = asText(type && type.name) || asText(type && type.id);
+    const variants = rubric.variants_by_type && Array.isArray(rubric.variants_by_type[typeKey])
+      ? rubric.variants_by_type[typeKey] : [];
+    if (variants.length) {
+      variants.forEach((variant) => {
+        list.append(el(
+          'p',
+          'scoring-disabled-note',
+          `${variant.name || ''} · 满分 ${variant.max_score || rubricMaxScore(rubric)}`,
+        ));
+        (Array.isArray(variant.dimensions) ? variant.dimensions : []).forEach(appendDimension);
+      });
+    } else {
+      dimensions.forEach(appendDimension);
+    }
     if (locked) {
       list.append(el('p', 'scoring-disabled-note', '创新模式自带高考压分红线：固定使用高考常规评分标准，并始终给出预估分。'));
     }
@@ -959,6 +994,16 @@
   function makeOverviewPane(item, result, report) {
     const pane = el('div', 'report-pane');
     pane.append(makeScoreSummary(report));
+    [['情节梗概', report.plot_summary],
+      ['情节判断', report.plot_judgement],
+      ['叙述节奏（只作反馈，不计入评分）', report.pacing_note]]
+      .filter(([, value]) => asText(value).trim())
+      .forEach(([label, value]) => {
+        const block = el('div', 'teacher-note-box');
+        block.append(el('strong', '', `${label}：`));
+        block.append(document.createTextNode(asText(value)));
+        pane.append(block);
+      });
     pane.append(el('p', 'overall-comment', asText(report.overall_comment, '（AI 未返回整体评价。）')));
     if (report.handwriting_note) {
       const note = el('div', 'teacher-note-box');
@@ -1063,7 +1108,9 @@
   function makeCorpusPane(report) {
     const pane = el('div', 'report-pane');
     const corpus = Array.isArray(report.corpus) ? report.corpus : [];
-    if (!corpus.length) {
+    const pattern = report.sentence_pattern && typeof report.sentence_pattern === 'object'
+      ? report.sentence_pattern : null;
+    if (!corpus.length && !pattern) {
       pane.append(el('p', 'overview-empty', '本次未返回语料。'));
       return pane;
     }
@@ -1077,7 +1124,16 @@
       if (entry.usage) item.append(el('p', 'corpus-usage', entry.usage));
       list.append(item);
     });
-    pane.append(list);
+    if (corpus.length) pane.append(list);
+    if (pattern) {
+      const box = el('div', 'teacher-note-box');
+      box.append(el('strong', '', '高分句式：'));
+      box.append(document.createTextNode(asText(pattern.pattern)));
+      if (asText(pattern.meaning).trim()) box.append(el('p', 'corpus-usage', asText(pattern.meaning)));
+      if (asText(pattern.example).trim()) box.append(el('p', 'corpus-usage', `例句：${asText(pattern.example)}`));
+      if (asText(pattern.usage).trim()) box.append(el('p', 'corpus-usage', `用在哪：${asText(pattern.usage)}`));
+      pane.append(box);
+    }
     return pane;
   }
 
@@ -2089,6 +2145,7 @@
       word_count_eval: $('word-count-eval').checked,
       extra_prompt: $('extra-prompt').value,
       thinking_enabled: $('thinking-enabled').checked,
+      skill_level: $('skill-level') ? $('skill-level').value : 'full',
       save_pdf: true,
       concurrency: Math.min(8, Math.max(1, Number.parseInt($('concurrency').value, 10) || 2)),
       needs_api_key: Boolean(provider && provider.needs_api_key),
@@ -2429,6 +2486,7 @@
     $('base-url').addEventListener('input', renderReadiness);
     $('essay-type').addEventListener('change', () => {
       renderRubricCards();
+      renderMode();
       renderRubricDetail();
       saveSettings();
       renderReadiness();
@@ -2454,6 +2512,8 @@
     $('handwriting-strict').addEventListener('change', saveSettings);
     $('word-count-eval').addEventListener('change', saveSettings);
     $('thinking-enabled').addEventListener('change', saveSettings);
+    const skillLevel = $('skill-level');
+    if (skillLevel) skillLevel.addEventListener('change', saveSettings);
     $('concurrency').addEventListener('change', () => {
       $('concurrency').value = String(Math.min(8, Math.max(1, Number.parseInt($('concurrency').value, 10) || 2)));
       saveSettings();
@@ -2551,6 +2611,8 @@
     if (modeRadio) modeRadio.checked = true;
     $('handwriting-strict').checked = state.saved.handwriting_strict !== false;
     $('word-count-eval').checked = state.saved.word_count_eval === true;
+    const skillLevel = $('skill-level');
+    if (skillLevel) skillLevel.value = state.saved.skill_level === 'core' ? 'core' : 'full';
     // Base URL 由 renderProviderFields 按服务商分别恢复，这里不再预填
   }
 

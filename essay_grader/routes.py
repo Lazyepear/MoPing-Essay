@@ -43,7 +43,11 @@ def index():
 
 @bp.get("/favicon.ico")
 def favicon():
-    return ("", 204)
+    return send_file(
+        os.path.join(config.ROOT_DIR, "static", "favicon.ico"),
+        mimetype="image/x-icon",
+        max_age=86400,
+    )
 
 
 @bp.get("/api/health")
@@ -112,6 +116,13 @@ def grade():
         mode = str(data.get("mode") or "traditional").strip().lower()
         if mode not in ("traditional", "innovative"):
             raise ValueError("未知的批改模式")
+        if mode == "innovative":
+            try:
+                normalized_type = config.normalize_essay_type(str(data.get("essay_type") or ""))
+            except ValueError:
+                normalized_type = ""
+            if normalized_type != "小作文":
+                raise ValueError("创新模式仅适用于小作文；读后续写请使用常规批改")
         result = grading.grade_essay(
             essay_type=str(data.get("essay_type") or ""),
             rubric=str(data.get("rubric") or "gaokao"),
@@ -132,6 +143,7 @@ def grade():
             mode=mode,
             handwriting_strict=bool(data.get("handwriting_strict", True)),
             word_count_eval=bool(data.get("word_count_eval", False)),
+            skill_level=str(data.get("skill_level") or ""),
         )
         return jsonify(result)
     except ValueError as exc:

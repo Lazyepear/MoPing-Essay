@@ -39,6 +39,15 @@ FAKE_REPORT = {
     "max_score": 25,
     "band": "第四档",
     "overall_comment": "内容完整，语言基本准确，个别搭配与拼写需要修正。全文 118 词，书写 7.8/10。",
+    "plot_summary": "第一段写主人公听到消息后赶到泳池，第二段写他在鼓励下完成最后一趟。",
+    "plot_judgement": "【真实性】真实，人物行为符合原文设定；【贴合主题】贴合，结尾落在坚持与亲情上。",
+    "pacing_note": "第二段冲刺部分推进过快，可以补一句动作细节。",
+    "sentence_pattern": {
+        "pattern": "Not until + 时间状语 + 助动词 + 主语 + 谓语",
+        "meaning": "把时间强调放在句首，收束更有力",
+        "example": "Not until the last lap did he realize how far he had come.",
+        "usage": "用在结尾点题处",
+    },
     "handwriting_adjustment": 1,
     "handwriting_note": "书写工整，字母饱满，词距合理。",
     "errors": [
@@ -175,14 +184,13 @@ FAKE_INNOVATIVE = {
 
 def fake_chat_text(*args, **kwargs):
     system_prompt = kwargs.get("system_prompt") or ""
-    if "学案" in system_prompt:
+    # 技能原文里也会出现「学案」「JSON」等字样，这里用各提示词独有的标记分流
+    if "老师学案" in system_prompt:
         return FAKE_TEACHER
     if "英语教研员" in system_prompt:
         return json.dumps({"corpus": FAKE_CORPUS}, ensure_ascii=False)
     if "手写图忠实转录" in system_prompt:
         return json.dumps(FAKE_INNOVATIVE, ensure_ascii=False)
-    if "JSON" in system_prompt or "json" in system_prompt:
-        return json.dumps(FAKE_REPORT, ensure_ascii=False)
     return json.dumps(FAKE_REPORT, ensure_ascii=False)
 
 
@@ -201,8 +209,8 @@ def fake_vision_extract(image_bytes, deepseek_api_key, preset_name="", timeout=N
         "essay_content": "He go to the pool. It is very happy.",
         "uncertain_parts": [],
         "handwriting": {
-            "roundness": 8, "word_spacing": 8, "letter_size": 7,
-            "case_size": 8, "neatness": 8, "average": 7.8,
+            "slant": 8, "spacing": 8, "size": 7,
+            "roundness": 8, "corrections": 8, "average": 7.8,
             "comment": "书写工整。",
         },
     }
@@ -234,6 +242,30 @@ tra = next(x for x in cfg["rubrics"] if x["id"] == "traits")
 check("gaokao max", gao["max_score_by_type"].get("读后续写") == 25 and gao["max_score_by_type"].get("小作文") == 15, gao["max_score_by_type"])
 check("traits max", tra["max_score_by_type"] == {"读后续写": 25, "小作文": 15, "通用": 25} and len(tra["dimensions"]) == 7, (tra["max_score_by_type"], len(tra["dimensions"])))
 check("providers", len(cfg["providers"]) == 10 and any(p["id"] == "local" and not p["needs_api_key"] for p in cfg["providers"]), len(cfg["providers"]))
+# 小作文两张维度表（交际型 / 思辨型）都要暴露给前端
+_variants = (gao.get("variants_by_type") or {}).get("小作文") or []
+check(
+    "applied dimension variants",
+    len(_variants) == 2
+    and [v.get("id") for v in _variants] == ["communicative", "argumentative"]
+    and sum(d["max_score"] for d in _variants[0]["dimensions"]) == 15
+    and sum(d["max_score"] for d in _variants[1]["dimensions"]) == 15,
+    [v.get("id") for v in _variants],
+)
+# 技能详略层级：core 必须明显小于 full，且小上下文服务商自动降级
+from essay_grader import skill_prompts as _skill_prompts  # noqa: E402
+
+check(
+    "skill level core smaller",
+    len(_skill_prompts.skill_text("continuation", "core")) < len(_skill_prompts.skill_text("continuation", "full")),
+    (len(_skill_prompts.skill_text("continuation", "core")), len(_skill_prompts.skill_text("continuation", "full"))),
+)
+check(
+    "skill level resolve",
+    _skill_prompts.resolve_level("mimo", "mimo-v2.6-pro") == "core"
+    and _skill_prompts.resolve_level("deepseek", "deepseek-v4-pro") == "full",
+    _skill_prompts.resolve_level("mimo", "mimo-v2.6-pro"),
+)
 
 
 def grade_payload(**overrides):
@@ -252,8 +284,8 @@ r = client.post("/api/grade", json=grade_payload())
 d = r.get_json()
 check("grade ok", r.status_code == 200 and d.get("success") is True, d.get("error"))
 rep = d.get("report") or {}
-check("grade split", rep.get("content_score") == 20 and rep.get("handwriting_adjustment") == 1, (rep.get("content_score"), rep.get("handwriting_adjustment")))
-check("grade total", rep.get("total_score") == 21 and rep.get("max_score") == 25, rep.get("total_score"))
+check("grade split", rep.get("content_score") == 20 and rep.get("handwriting_adjustment") == 0, (rep.get("content_score"), rep.get("handwriting_adjustment")))
+check("grade total", rep.get("total_score") == 20 and rep.get("max_score") == 25, rep.get("total_score"))
 check("grade rubric", (d.get("rubric") or {}).get("max_score") == 25, d.get("rubric"))
 check("grade pipeline", len(d.get("pipeline_steps") or []) >= 5, len(d.get("pipeline_steps") or []))
 
@@ -408,9 +440,18 @@ check("innovative dimension fallback", _dim_bad_rep.get("content_score") == 9, _
 check("innovative stats", len(irep.get("errors") or []) == 1 and irep.get("teacher_note") == "时态与主谓一致", irep.get("errors"))
 r = client.post("/api/grade", json=grade_payload(mode="fast"))
 check("innovative bad mode", r.status_code == 400, r.status_code)
+# 创新模式只保留小作文：读后续写必须拒绝
+r = client.post("/api/grade", json=grade_payload(mode="innovative", essay_type="读后续写"))
+check("innovative rejected for continuation", r.status_code == 400 and "小作文" in (r.get_json().get("error") or ""), r.get_json())
 
 md = d.get("grading_markdown") or ""
 check("md score table", "作文内容得分" in md and "书写加分/扣分" in md and "总分 = 作文内容得分" in md, md[:120])
+check(
+    "md plot block",
+    "情节梗概" in md and "情节判断" in md and "叙述节奏（只作反馈，不计入评分）" in md,
+    md[:200],
+)
+check("md sentence pattern", "高分句式" in md and "Not until" in md, md[-400:])
 check("md no handwriting table", "书写评估" not in md, "found 书写评估")
 check("md no dimension table", "评分维度" not in md, "found 评分维度")
 _bolded = report._bold_new_words(
@@ -453,7 +494,7 @@ rep3 = d3.get("report") or {}
 check("scoring off", r.status_code == 200 and rep3.get("total_score") is None and rep3.get("band") == "未评分", (rep3.get("total_score"), rep3.get("band")))
 
 # ---------------------------------------------------------------- 文件名取名
-check("filename 3段", name_from_filename("22_林晓_2024001(1).jpg") == "林晓", name_from_filename("22_林晓_2024001(1).jpg"))
+check("filename 3段", name_from_filename("22_李宛芸_2024001(1).jpg") == "李宛芸", name_from_filename("22_李宛芸_2024001(1).jpg"))
 check("filename 2段", name_from_filename("王小明_2024001.png") == "王小明")
 check("filename 纯数字", name_from_filename("2024001.png") == "")
 check("filename 相机默认", name_from_filename("IMG_0001.jpg") == "")
@@ -461,13 +502,66 @@ check("filename 相机默认", name_from_filename("IMG_0001.jpg") == "")
 # ---------------------------------------------------------------- 图片批改
 img_payload = grade_payload(student_name="", essay="")
 img_payload.pop("essay")
-img_payload["filename"] = "22_林晓_2024001.jpg"
+img_payload["filename"] = "22_李宛芸_2024001.jpg"
 img_payload["image"] = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 r = client.post("/api/grade", json=img_payload)
 d4 = r.get_json()
 check("image grade", r.status_code == 200 and d4.get("success") is True, d4.get("error"))
-check("image name from filename", d4.get("student_name") == "林晓", d4.get("student_name"))
+check("image name from filename", d4.get("student_name") == "李宛芸", d4.get("student_name"))
 check("image handwriting", (d4.get("handwriting") or {}).get("average") == 7.8, d4.get("handwriting"))
+# 卷面五维写进评分表；平均分 7.8 在 7.5–8.5 之间，不加减分
+_img_md = d4.get("grading_markdown") or ""
+check(
+    "handwriting in score table",
+    "卷面评估（衡水体）" in _img_md
+    and "倾斜度" in _img_md and "卷面涂改" in _img_md
+    and (d4.get("report") or {}).get("handwriting_adjustment") == 0,
+    _img_md[:200],
+)
+
+# 卷面加减分规则：< 7.5 扣 2，> 8.5 加 2，其余 0；无手写信息不参与
+from essay_grader.config import handwriting_adjustment_for as _hw_rule  # noqa: E402
+
+check(
+    "handwriting rule",
+    _hw_rule(7.4) == -2 and _hw_rule(8.6) == 2 and _hw_rule(8.0) == 0 and _hw_rule(0) == 0,
+    (_hw_rule(7.4), _hw_rule(8.6), _hw_rule(8.0), _hw_rule(0)),
+)
+
+# 班级整体情况统计
+from essay_grader import teacher as _teacher_module  # noqa: E402
+
+_overview = _teacher_module._build_class_overview([
+    {
+        "student_name": "甲", "total_score": 20, "max_score": 25, "band": "第四档",
+        "handwriting_average": 7.0, "handwriting": {"slant": 7, "spacing": 6, "size": 7, "roundness": 8, "corrections": 7},
+        "handwriting_adjustment": -2,
+        "errors": [{"type": "grammar", "type_label": "时态错误", "original": "He go"}],
+        "spelling_errors": [{"wrong": "freind", "right": "friend"}] * 3,
+        "plot_judgement": "【真实性】存疑；【贴合主题】贴合", "pacing_note": "第二段偏快",
+    },
+    {
+        "student_name": "乙", "total_score": 22, "max_score": 25, "band": "第五档",
+        "handwriting_average": 9.0, "handwriting": {"slant": 9, "spacing": 9, "size": 9, "roundness": 9, "corrections": 9},
+        "handwriting_adjustment": 2,
+        "errors": [{"type": "grammar", "type_label": "时态错误", "original": "She go"}],
+        "spelling_errors": [],
+        "plot_judgement": "【真实性】真实；【贴合主题】偏离", "pacing_note": "",
+    },
+])
+check(
+    "class overview",
+    _overview["count"] == 2
+    and _overview["average"] == 21.0
+    and _overview["highest"] == 22 and _overview["lowest"] == 20
+    and len(_overview["bands"]) == 2
+    and _overview["handwriting"]["average"] == 8.0
+    and _overview["top_errors"][0]["label"] == "时态错误"
+    and _overview["plot"]["doubtful"] == ["甲"]
+    and _overview["plot"]["off_theme"] == ["乙"]
+    and any(item["name"] == "甲" for item in _overview["focus"]),
+    _overview,
+)
 
 # ---------------------------------------------------------------- 教师学案
 students = [{"student_name": "张三", "essay_text": "He go to the pool.", "student_key": (d.get("student_key") or "")}]

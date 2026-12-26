@@ -2,6 +2,7 @@
 """墨评 Essay 启动入口：选择空闲端口并自动打开浏览器。"""
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import webbrowser
@@ -47,7 +48,9 @@ def main() -> None:
     print("  关闭本窗口即可退出程序")
     print("=" * 58)
 
-    threading.Timer(1.0, open_browser, args=(url,)).start()
+    # 桌面使用默认自动打开；设置 ESSAY_NO_BROWSER=1 可供本地检查或自动化启动。
+    if os.environ.get("ESSAY_NO_BROWSER") != "1":
+        threading.Timer(1.0, open_browser, args=(url,)).start()
 
     try:
         server.serve_forever()

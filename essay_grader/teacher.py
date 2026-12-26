@@ -7,10 +7,12 @@ import json
 import logging
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 
 from . import ai_client, grading, pdf_gen, prompts, train_loader, report as report_module, rubrics
-from .config import MAX_HANDOUT_STUDENTS, TEACHER_CACHE_LIMIT
+from .config import (HANDWRITING_KEYS, HANDWRITING_LABELS,
+                     HANDWRITING_PENALTY_THRESHOLD, MAX_HANDOUT_STUDENTS,
+                     TEACHER_CACHE_LIMIT)
 from .text_utils import count_words, truncate
 
 logger = logging.getLogger(__name__)
@@ -142,6 +144,9 @@ def _fallback_summary(
             "content_score": None,
             "handwriting_adjustment": None,
             "handwriting_average": None,
+            "handwriting": {},
+            "plot_judgement": "",
+            "pacing_note": "",
             "errors": [],
             "teacher_note": "（本次未能生成摘要，建议在学案中人工补充该生情况。）",
         }
@@ -169,13 +174,16 @@ def _fallback_summary(
         "content_score": None,
         "handwriting_adjustment": None,
         "handwriting_average": None,
+        "handwriting": {},
+        "plot_judgement": "",
+        "pacing_note": "",
         "errors": errors[:20],
         "teacher_note": str(raw.get("teacher_note") or ""),
     }
 
 
 def _build_stats(summaries: list[dict]) -> dict:
-    """统计学案需要的三类信号：拼写错≥3、衔接不当、书写<5。"""
+    """统计学案需要的三类信号：拼写错≥3、衔接不当、卷面低于扣分线。"""
     spelling: list[dict] = []
     cohesion: list[str] = []
     low_handwriting: list[dict] = []
@@ -200,12 +208,125 @@ def _build_stats(summaries: list[dict]) -> dict:
         if any(error.get("type") == "coherence" for error in errors):
             cohesion.append(name)
         average = summary.get("handwriting_average")
-        if isinstance(average, (int, float)) and average < 5:
+        if isinstance(average, (int, float)) and 0 < float(average) < HANDWRITING_PENALTY_THRESHOLD:
             low_handwriting.append({"name": name, "average": round(float(average), 1)})
     return {
         "spelling": spelling,
         "cohesion": cohesion,
         "low_handwriting": low_handwriting,
+    }
+
+
+def _build_class_overview(summaries: list[dict]) -> dict:
+    """班级整体情况：老师最先要看的那些数字，全部由后端算好，模型只负责排版。"""
+    total = len(summaries)
+    scored = [
+        summary for summary in summaries
+        if isinstance(summary.get("total_score"), (int, float))
+    ]
+    scores = [float(item["total_score"]) for item in scored]
+    max_score = max(
+        (int(item.get("max_score") or 0) for item in summaries),
+        default=0,
+    )
+
+    bands = Counter(str(item.get("band") or "未评分") for item in summaries)
+    band_rows = [
+        {"name": name, "count": count, "ratio": round(count / total, 3) if total else 0}
+        for name, count in bands.most_common()
+    ]
+
+    # 卷面五维班级平均
+    handwriting_items = [
+        item for item in summaries
+        if isinstance(item.get("handwriting_average"), (int, float)) and float(item["handwriting_average"]) > 0
+    ]
+    dims: dict[str, float] = {}
+    for key in HANDWRITING_KEYS:
+        values = []
+        for item in handwriting_items:
+            raw = (item.get("handwriting") or {}).get(key)
+            if isinstance(raw, (int, float)):
+                values.append(float(raw))
+        if values:
+            dims[HANDWRITING_LABELS.get(key, key)] = round(sum(values) / len(values), 1)
+    handwriting_average = (
+        round(sum(float(item["handwriting_average"]) for item in handwriting_items) / len(handwriting_items), 1)
+        if handwriting_items else 0.0
+    )
+    weakest = min(dims.items(), key=lambda pair: pair[1])[0] if dims else ""
+
+    # 高频错因 Top3
+    error_counter: Counter = Counter()
+    examples: dict[str, dict] = {}
+    for item in summaries:
+        name = item.get("student_name") or "学生"
+        for error in item.get("errors") or []:
+            label = str(error.get("type_label") or error.get("type") or "其他").strip() or "其他"
+            error_counter[label] += 1
+            if label not in examples and str(error.get("original") or "").strip():
+                examples[label] = {"name": name, "original": str(error.get("original")).strip()}
+    top_errors = [
+        {
+            "label": label,
+            "count": count,
+            "ratio": round(count / total, 3) if total else 0,
+            "example": examples.get(label, {}),
+        }
+        for label, count in error_counter.most_common(3)
+    ]
+
+    # 读后续写：情节与节奏
+    plot_doubtful: list[str] = []
+    plot_off_theme: list[str] = []
+    pacing: list[str] = []
+    for item in summaries:
+        name = item.get("student_name") or "学生"
+        judgement = str(item.get("plot_judgement") or "")
+        if "存疑" in judgement:
+            plot_doubtful.append(name)
+        if "偏离" in judgement:
+            plot_off_theme.append(name)
+        if str(item.get("pacing_note") or "").strip():
+            pacing.append(name)
+
+    # 重点关注名单
+    focus: list[dict] = []
+    for item in summaries:
+        name = item.get("student_name") or "学生"
+        reasons = []
+        score = item.get("total_score")
+        if isinstance(score, (int, float)) and max_score and float(score) < max_score * 0.6:
+            reasons.append(f"低分 {score}/{max_score}")
+        adjustment = item.get("handwriting_adjustment")
+        if isinstance(adjustment, (int, float)) and adjustment < 0:
+            reasons.append("卷面扣分")
+        if len(item.get("spelling_errors") or []) >= 3:
+            reasons.append("拼写错误 ≥3 个")
+        if reasons:
+            focus.append({"name": name, "reason": "、".join(reasons)})
+
+    return {
+        "count": total,
+        "scored_count": len(scored),
+        "max_score": max_score,
+        "average": round(sum(scores) / len(scores), 1) if scores else None,
+        "highest": max(scores) if scores else None,
+        "lowest": min(scores) if scores else None,
+        "bands": band_rows,
+        "handwriting": {
+            "count": len(handwriting_items),
+            "average": handwriting_average,
+            "dims": dims,
+            "weakest": weakest,
+        },
+        "top_errors": top_errors,
+        "plot": {
+            "doubtful": plot_doubtful,
+            "off_theme": plot_off_theme,
+            "pacing": pacing,
+        },
+        "focus": focus,
     }
 
 
@@ -353,6 +474,9 @@ def generate_handout(
                 "content_score": None,
                 "handwriting_adjustment": None,
                 "handwriting_average": None,
+                "handwriting": {},
+                "plot_judgement": "",
+                "pacing_note": "",
                 "errors": [],
                 "teacher_note": note,
             }
@@ -360,6 +484,7 @@ def generate_handout(
         summary_lines.append(report_module.summary_to_text(summary))
 
     stats = _build_stats(summaries)
+    overview = _build_class_overview(summaries)
     user_prompt = prompts.build_teacher_user_prompt(
         essay_type=essay_type,
         rubric_name=rubric_config["name"],
@@ -372,6 +497,7 @@ def generate_handout(
         grading_points=grading_points,
         students=summaries,
         stats=stats,
+        class_overview=overview,
         summary_lines=summary_lines,
     )
 

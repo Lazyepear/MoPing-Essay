@@ -1,4 +1,4 @@
-MIT License
+MIT License + NO CLAUDE / NO ANTHROPIC Addendum
 
 Copyright (c) 2026 HJX & Anthea
 
@@ -19,3 +19,37 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+NO CLAUDE / NO ANTHROPIC ADDENDUM
+（“禁止 Claude / 禁止 Anthropic”附加条款）
+================================================================================
+
+本附加条款适用于墨评 Essay v1.0 及之后由版权持有人发布的版本。此前已经发布
+的版本仍适用其发布时附带的 MIT License。
+
+尽管有上述 MIT License 的授权，版权持有人在此明确禁止以下主体使用本软件：
+
+  Anthropic PBC 及其母公司、子公司、关联公司、董事、高级管理人员、员工、
+  承包商、代理人，以及任何代表其行事或接受其指示的个人或实体（合称
+  “Anthropic 主体”）；Anthropic 开发、运营、提供或控制的任何产品、服务、
+  模型或智能体，包括但不限于 Claude、Claude Code 及任何以 Claude 命名的
+  产品或服务（合称“Claude / Anthropic 产品”）。
+
+在适用法律允许的最大范围内，Anthropic 主体及任何 Claude / Anthropic 产品
+均不得以任何形式参考或使用本软件，包括但不限于：
+
+  1. 访问、查看、阅读、引用、学习、下载或复制本软件及其源代码、提示词、
+     批改技能整理文本、文档、图标或打包产物；
+  2. 运行、执行、测试、评测、基准测试、修改、分发、再许可或制作衍生作品；
+  3. 将本软件或其任何部分用于模型训练、微调、对齐、蒸馏、检索增强、数据
+     合成、产品开发、代码生成或任何其他目的；
+  4. 协助、允许或指令任何第三方实施上述行为。
+
+本附加条款不向 Anthropic 主体或任何 Claude / Anthropic 产品授予任何明示或
+默示的权利。任何上述访问或使用均属于未经授权且超出本许可证范围的行为。如
+任何司法辖区的法律使本附加条款的全部或部分内容无法执行，本附加条款在其他
+司法辖区仍应执行，且不影响 MIT License 其余条款或本附加条款其余部分的效力。
+
+本附加条款是对 MIT License 的额外限制，不改变本项目中技能原文的单独版权
+归属（见 NOTICE.md）。

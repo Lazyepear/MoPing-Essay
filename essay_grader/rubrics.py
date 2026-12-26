@@ -25,53 +25,99 @@ VALID_RUBRICS = (RUBRIC_GAOKAO, RUBRIC_TRAITS)
 # 高考常规评分标准（五档制）
 # ---------------------------------------------------------------------------
 
-# 读后续写（满分 25）
+# 读后续写（满分 25）：与批改技能 rubric-25 的 A(9) / B(6) / C(10) 对齐
 _GAOKAO_CONTINUOUS_DIMENSIONS = [
     {
         "id": "content",
-        "name": "内容与衔接",
-        "english_name": "Content & Coherence",
-        "max_score": 10,
-        "description": "情节是否合理、完整、与原文融洽；两段是否承接段首句并自然衔接；主题是否闭合。",
+        "name": "内容与情节",
+        "english_name": "Content & Plot",
+        "max_score": 9,
+        "description": "段首句题眼兑现 2／与原文情境人物设定一致 2／伏笔回收与线索照应 2／情节推进与完整性 2／情感线延续与结尾落点 1。",
+    },
+    {
+        "id": "coherence",
+        "name": "结构与衔接",
+        "english_name": "Organization & Coherence",
+        "max_score": 6,
+        "description": "段落任务分配与接缝 2／衔接手段的有效性 1.5／叙事结构完整度 1.5／首尾呼应与结尾形态 1。",
     },
     {
         "id": "language",
         "name": "语言表达",
         "english_name": "Language",
         "max_score": 10,
-        "description": "词汇与语法是否准确、丰富、多样；时态与叙事口吻是否统一；错误是否影响理解。",
-    },
-    {
-        "id": "coherence",
-        "name": "篇章结构",
-        "english_name": "Organization",
-        "max_score": 5,
-        "description": "段落层次、过渡与衔接手段是否自然有效，叙事节奏是否得当。",
+        "description": "词汇准确性 2／词汇恰当性与丰富性 2／语法准确性 2.5／句式多样性与复杂度 2.5／与原文风格协同 1。",
     },
 ]
 
-# 小作文（满分 15）
+# 小作文（满分 15）：与批改技能 rubric 的表 A（交际型）一致；思辨型另有表 B，由提示词按题型选用
 _GAOKAO_APPLIED_DIMENSIONS = [
     {
         "id": "content",
         "name": "内容要点",
         "english_name": "Content",
         "max_score": 6,
-        "description": "是否覆盖题目全部内容要点，观点明确、细节合理、完成交际任务。",
+        "description": "要点齐全＋隐含要点＋逐要点有支撑句；内容定档核心。",
     },
     {
         "id": "language",
         "name": "语言表达",
         "english_name": "Language",
-        "max_score": 6,
-        "description": "词汇与语法是否准确、得体；句式是否多样；是否符合文体与场合。",
+        "max_score": 5,
+        "description": "语法准确、词汇质感与句式变化；语言提档关键。",
     },
     {
         "id": "coherence",
-        "name": "篇章结构",
+        "name": "结构衔接",
         "english_name": "Organization",
+        "max_score": 2,
+        "description": "三段功能、要点顺序、连接词是否准确。",
+    },
+    {
+        "id": "format",
+        "name": "格式得体",
+        "english_name": "Format & Appropriateness",
+        "max_score": 2,
+        "description": "称呼落款、语域、读者意识与礼貌共情；体裁红线在此扣。",
+    },
+]
+
+# 小作文 · 思辨型（表 B，满分 15）：说理／评析／建言／校报投稿／发言稿观点
+_GAOKAO_APPLIED_ARGUMENTATIVE_DIMENSIONS = [
+    {
+        "id": "content",
+        "name": "要点与立场",
+        "english_name": "Points & Stance",
+        "max_score": 4,
+        "description": "要点齐全 2 分＋立场分层 2 分；立场一句话否到底记 S1。",
+    },
+    {
+        "id": "critical",
+        "name": "思辨深度",
+        "english_name": "Depth of Reasoning",
+        "max_score": 4,
+        "description": "两条理由分属不同层面＋有机制或依据；让步、举例到具体的人属加分手法，不写不扣。",
+    },
+    {
+        "id": "proposal",
+        "name": "建设方案",
+        "english_name": "Constructive Proposal",
+        "max_score": 2,
+        "description": "替代方案是否带数字或工具；空泛的 We should 记 S4。",
+    },
+    {
+        "id": "language",
+        "name": "语言表达",
+        "english_name": "Language",
         "max_score": 3,
-        "description": "段落与逻辑连接词使用是否恰当，行文是否连贯、格式是否规范。",
+        "description": "至少一处高级结构用得准。",
+    },
+    {
+        "id": "coherence",
+        "name": "结构与体裁",
+        "english_name": "Organization & Genre",
+        "max_score": 2,
+        "description": "开头判对体裁、两句给主旨、结尾收束；体裁红线在此扣。",
     },
 ]
 
@@ -422,6 +468,16 @@ def get_rubric_config(rubric_id: str, essay_type: str = "通用") -> dict:
     }
 
 
+def _public_dimension(dim: dict) -> dict:
+    return {
+        "id": dim["id"],
+        "name": dim["name"],
+        "english_name": dim["english_name"],
+        "description": dim["description"],
+        "max_score": dim.get("max_score"),
+    }
+
+
 def public_rubrics() -> list[dict]:
     """提供给 GET /api/config 的评分标准列表。"""
     result = []
@@ -434,24 +490,37 @@ def public_rubrics() -> list[dict]:
             dims = copy.deepcopy(_GAOKAO_CONTINUOUS_DIMENSIONS)
         else:
             dims = copy.deepcopy(_TRAITS_DIMENSIONS)
-        result.append(
-            {
-                "id": base["id"],
-                "name": base["name"],
-                "short_name": base["short_name"],
-                "description": base["description"],
-                "max_score_by_type": max_by_type,
-                "dimensions": [
+        entry = {
+            "id": base["id"],
+            "name": base["name"],
+            "short_name": base["short_name"],
+            "description": base["description"],
+            "max_score_by_type": max_by_type,
+            "dimensions": [_public_dimension(dim) for dim in dims],
+        }
+        if rubric_id == RUBRIC_GAOKAO:
+            # 小作文按题型有两张维度表：交际型（表 A）与思辨型（表 B），前端需要都能看到
+            entry["variants_by_type"] = {
+                "小作文": [
                     {
-                        "id": dim["id"],
-                        "name": dim["name"],
-                        "english_name": dim["english_name"],
-                        "description": dim["description"],
-                    }
-                    for dim in dims
-                ],
+                        "id": "communicative",
+                        "name": "交际型（邀请／告知／建议／申请／通知）",
+                        "max_score": 15,
+                        "dimensions": [
+                            _public_dimension(dim) for dim in _GAOKAO_APPLIED_DIMENSIONS
+                        ],
+                    },
+                    {
+                        "id": "argumentative",
+                        "name": "思辨型（说理／评析／建言／投稿）",
+                        "max_score": 15,
+                        "dimensions": [
+                            _public_dimension(dim) for dim in _GAOKAO_APPLIED_ARGUMENTATIVE_DIMENSIONS
+                        ],
+                    },
+                ]
             }
-        )
+        result.append(entry)
     return result
 
 

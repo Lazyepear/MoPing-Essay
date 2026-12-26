@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'">
   <title>墨评 Essay · 英语作文 AI 批改工作台</title>
+  <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" sizes="any">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='apple-touch-icon.png') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
 <body>
@@ -74,6 +76,15 @@
               <select id="model"></select>
             </div>
 
+            <div class="field">
+              <label for="skill-level">批改技能详略 <span class="label-note">提示词体积</span></label>
+              <select id="skill-level">
+                <option value="full">完整技能（full）· 判分最准</option>
+                <option value="core">核心技能（core）· 省 token、适合小模型</option>
+              </select>
+              <p class="field-hint">完整技能约 9 万字符，核心技能约 4–7 万字符；小上下文模型建议选 core。</p>
+            </div>
+
             <div class="field-row" id="local-fields" hidden>
               <div class="field">
                 <label for="base-url">Base URL <span class="label-note">OpenAI 兼容</span></label>
@@ -125,8 +136,8 @@
                 <span class="rubric-radio" aria-hidden="true"></span>
                 <span class="rubric-copy">
                   <strong>创新模式</strong>
-                  <span class="rubric-meta">AfL 精批单 · 追问 · 语料锦囊 · 重写任务</span>
-                  <span class="rubric-desc">不代写全文，给学生一份能自己订正的精批单。</span>
+                  <span class="rubric-meta">仅小作文 · AfL 精批单 · 追问 · 重写任务</span>
+                  <span class="rubric-desc">不代写全文，给学生一份能自己订正的精批单；读后续写不提供此模式。</span>
                 </span>
               </label>
             </fieldset>

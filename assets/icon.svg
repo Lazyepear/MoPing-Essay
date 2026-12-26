@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">墨评 Essay 应用图标</title>
+  <desc id="desc">深靛紫圆角方形上，一本奶白色的书与一枚金色对勾评分印章。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#544ceb"/>
+      <stop offset="1" stop-color="#1f105b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.28" cy="0.12" r="0.8">
+      <stop offset="0" stop-color="#9f8cff" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#9f8cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#ffdf6e"/>
+      <stop offset="1" stop-color="#f59c0b"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#eeefff"/>
+    </linearGradient>
+    <linearGradient id="gutter" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6366f1" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#6366f1" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#6366f1" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="28" stdDeviation="22" flood-color="#03061c" flood-opacity="0.55"/>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="24"/>
+    </filter>
+    <filter id="grain" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+    <clipPath id="tile">
+      <rect x="54" y="54" width="916" height="916" rx="218"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect x="54" y="54" width="916" height="916" fill="url(#bg)"/>
+    <ellipse cx="280" cy="120" rx="500" ry="390" fill="url(#glow)"/>
+    <path d="M -40 870 C 190 760 300 910 420 1065" fill="none" stroke="#818cf8" stroke-opacity="0.19" stroke-width="58" stroke-linecap="round" filter="url(#soft)"/>
+  </g>
+  <rect x="55" y="55" width="914" height="914" rx="217" fill="none" stroke="#ffffff" stroke-opacity="0.21" stroke-width="7"/>
+
+  <g filter="url(#shadow)">
+    <g fill="#312e81">
+      <path d="M 512 390 C 438 334 300 307 170 345 L 170 681 C 298 645 438 667 512 736 Z"/>
+      <path d="M 512 390 C 586 334 724 307 854 345 L 854 681 C 726 645 586 667 512 736 Z"/>
+    </g>
+    <g fill="url(#paper)">
+      <path d="M 512 372 C 438 316 300 289 170 327 C 170 490 275 610 512 718 Z"/>
+      <path d="M 512 372 C 586 316 724 289 854 327 C 854 490 749 610 512 718 Z"/>
+    </g>
+  </g>
+
+  <g clip-path="url(#tile)">
+    <path d="M 512 372 C 474 332 460 325 455 328 L 455 650 L 512 718 Z" fill="url(#gutter)" filter="url(#grain)"/>
+    <path d="M 512 372 C 550 332 564 325 569 328 L 569 650 L 512 718 Z" fill="url(#gutter)" filter="url(#grain)"/>
+  </g>
+  <path d="M 512 376 L 512 718" stroke="#4f46e5" stroke-opacity="0.59" stroke-width="12" stroke-linecap="round"/>
+  <path d="M 195 352 L 195 638" stroke="#ffffff" stroke-opacity="0.62" stroke-width="10" stroke-linecap="round"/>
+  <path d="M 829 352 L 829 638" stroke="#ffffff" stroke-opacity="0.43" stroke-width="10" stroke-linecap="round"/>
+
+  <g fill="none" stroke-linecap="round" stroke-width="15">
+    <path d="M 232 398 L 432 371" stroke="#6366f1" stroke-opacity="0.67"/>
+    <path d="M 228 452 L 431 430" stroke="#6366f1" stroke-opacity="0.67"/>
+    <path d="M 224 507 L 417 491" stroke="#6366f1" stroke-opacity="0.67"/>
+    <path d="M 220 562 L 372 554" stroke="#818cf8" stroke-opacity="0.45"/>
+    <path d="M 592 371 L 792 398" stroke="#6366f1" stroke-opacity="0.67"/>
+    <path d="M 592 430 L 796 452" stroke="#6366f1" stroke-opacity="0.67"/>
+    <path d="M 607 491 L 800 507" stroke="#6366f1" stroke-opacity="0.67"/>
+    <path d="M 651 554 L 804 562" stroke="#818cf8" stroke-opacity="0.45"/>
+  </g>
+
+  <circle cx="750" cy="746" r="132" fill="#060a22" fill-opacity="0.55" filter="url(#shadow)"/>
+  <circle cx="746" cy="732" r="132" fill="url(#gold)" stroke="#211756" stroke-width="18"/>
+  <circle cx="746" cy="732" r="109" fill="none" stroke="#ffffff" stroke-opacity="0.31" stroke-width="5"/>
+  <path d="M 682 736 L 734 788 L 817 684" fill="none" stroke="#ffffff" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <path d="M 790 177 Q 799 216 838 225 Q 799 234 790 273 Q 781 234 742 225 Q 781 216 790 177 Z" fill="#fde68a" fill-opacity="0.92"/>
+  <path d="M 854 290 Q 859 310 879 315 Q 859 320 854 340 Q 849 320 829 315 Q 849 310 854 290 Z" fill="#ffffff" fill-opacity="0.67"/>
+</svg>

@@ -1295,6 +1295,16 @@ def _build_sheet_story(sheet: dict, width: float, tier: int = 0) -> list:
     if sheet.get("handwriting_tip"):
         inner.append(Spacer(1, 2))
         inner.append(Paragraph(f'<font color="#64748b">卷面提醒 </font>{_inline_en(sheet["handwriting_tip"])}', styles.body))
+    handwriting = sheet.get("handwriting") or {}
+    if handwriting:
+        from .report import handwriting_line
+
+        hw_line = handwriting_line(handwriting)
+        if hw_line:
+            inner.append(Spacer(1, 2))
+            inner.append(
+                Paragraph(f'<font color="#64748b">卷面评估（衡水体） </font>{_escape_xml(hw_line)}', styles.note)
+            )
     story.append(_sheet_card(inner, width, fill="#f8fafc", border="#e2e8f0", bar="#2563eb", pad=card_pad))
     close()
 

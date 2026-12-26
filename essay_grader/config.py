@@ -9,7 +9,7 @@ import os
 import sys
 
 APP_NAME = "墨评 Essay"
-APP_VERSION = "2.0.0"
+APP_VERSION = "1.0.0"
 
 # ---------------------------------------------------------------------------
 # 路径
@@ -42,6 +42,42 @@ ESSAY_TYPE_DIRS = {
 
 # 单张答题卡图片的大小上限
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+# ---------------------------------------------------------------------------
+# 卷面评估（衡水体标准）
+# ---------------------------------------------------------------------------
+
+# 五个维度，每项 0–10 分；顺序即报告与评分表中的展示顺序
+HANDWRITING_KEYS = ("slant", "spacing", "size", "roundness", "corrections")
+HANDWRITING_LABELS = {
+    "slant": "倾斜度",
+    "spacing": "间隔",
+    "size": "字体大小",
+    "roundness": "圆润度",
+    "corrections": "卷面涂改",
+}
+
+# 书写加减分规则：五维平均分 > 8.5 加 2 分，< 7.5 扣 2 分，其余不加分不扣分
+HANDWRITING_BONUS_THRESHOLD = 8.5
+HANDWRITING_PENALTY_THRESHOLD = 7.5
+HANDWRITING_BONUS = 2
+HANDWRITING_PENALTY = -2
+
+
+def handwriting_adjustment_for(average: float) -> int:
+    """卷面五维平均分 → 书写加减分（后端统一计算，模型不得自行给值）。"""
+    try:
+        value = float(average)
+    except (TypeError, ValueError):
+        return 0
+    if value <= 0:
+        # 五项全 0 表示图片里没有手写信息，不参与加减分
+        return 0
+    if value > HANDWRITING_BONUS_THRESHOLD:
+        return HANDWRITING_BONUS
+    if value < HANDWRITING_PENALTY_THRESHOLD:
+        return HANDWRITING_PENALTY
+    return 0
 
 # ---------------------------------------------------------------------------
 # 服务商

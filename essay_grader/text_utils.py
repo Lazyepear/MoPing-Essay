@@ -68,8 +68,8 @@ _GENERIC_STEMS = {"img", "dsc", "dcim", "pxl", "photo", "image", "scan", "screen
 def name_from_filename(filename: str) -> str:
     """从上传文件名推测学生姓名。
 
-    支持常见命名：``林晓.png``、``22_林晓_2024001(1).jpg``、
-    ``林晓_1.jpg``；纯数字（分数/学号）与相机默认名不作为姓名。
+    支持常见命名：``李宛芸.png``、``22_李宛芸_2024001(1).jpg``、
+    ``李宛芸_1.jpg``；纯数字（分数/学号）与相机默认名不作为姓名。
     """
     stem = os.path.splitext(os.path.basename(str(filename or "")))[0]
     stem = re.sub(r"[（(]\s*\d*\s*[)）]", " ", stem).strip()

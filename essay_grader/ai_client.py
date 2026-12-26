@@ -22,7 +22,7 @@ import time
 
 import requests
 
-from .config import MAX_IMAGE_BYTES, get_provider
+from .config import HANDWRITING_KEYS, MAX_IMAGE_BYTES, get_provider
 
 logger = logging.getLogger(__name__)
 
@@ -482,14 +482,15 @@ def build_vision_prompt(preset_name: str = "") -> str:
    - 无法辨认的单词用 [?] 标记。
    - 自动修复明显的标点与空格疏漏（全角标点转半角），但绝不改写措辞。
 3. uncertain_parts：无法辨认部位的简短说明，没有则为空字符串。
-4. handwriting：按衡水体标准评估书写，每项 0–10 整数分：
-   roundness（圆润度）、word_spacing（词间距）、letter_size（字体大小一致性）、
-   case_size（大小写相对比例）、neatness（卷面整洁，涂改多扣分）；
-   另给 average（五项平均，保留一位小数）和 comment（一句评语）。
-   如果作文区不是手写或图片不含书写信息，五项均填 0 且 comment 说明“无手写书写信息”。
+4. handwriting：按衡水体标准评估卷面，每项 0–10 整数分：
+   slant（倾斜度：字母整体倾角是否统一、是否歪斜）、spacing（间隔：词间距与行间距是否均匀）、
+   size（字体大小：大小是否一致、是否忽大忽小）、roundness（圆润度：字母是否饱满圆润、笔画是否到位）、
+   corrections（卷面涂改：涂改、划痕、涂黑越少分越高）；
+   另给 average（五项平均，保留一位小数）和 comment（一句评语，指出最需要改的一项）。
+   如果作文区不是手写或图片不含书写信息，五项均填 0 且 comment 说明"无手写书写信息"。
 
 只返回 JSON，不要 Markdown 代码块，不要额外解释：
-{{"student_name": "...", "essay_content": "...", "uncertain_parts": "...", "handwriting": {{"roundness": 0, "word_spacing": 0, "letter_size": 0, "case_size": 0, "neatness": 0, "average": 0, "comment": "..."}}}}"""
+{{"student_name": "...", "essay_content": "...", "uncertain_parts": "...", "handwriting": {{"slant": 0, "spacing": 0, "size": 0, "roundness": 0, "corrections": 0, "average": 0, "comment": "..."}}}}"""
 
 
 def vision_extract(
@@ -549,7 +550,7 @@ def vision_extract(
     if not isinstance(handwriting, dict):
         handwriting = {}
     scores = []
-    for key in ("roundness", "word_spacing", "letter_size", "case_size", "neatness"):
+    for key in HANDWRITING_KEYS:
         try:
             value = float(handwriting.get(key, 0) or 0)
         except (TypeError, ValueError):

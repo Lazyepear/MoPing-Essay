@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 import threading
 import time
@@ -11,6 +12,7 @@ from collections import OrderedDict
 
 from . import ai_client, corpus as corpus_module, pdf_gen, prompts, report as report_module, rubrics, train_loader
 from .config import output_display_path
+from .skill_prompts import resolve_level as resolve_skill_level
 from .text_utils import (count_words, enforce_openings, name_from_filename,
                          parse_given_openings, student_key, truncate, word_target)
 
@@ -26,13 +28,23 @@ def _issue_headline(prompt_text: str) -> str:
 
 
 def _class_from_name(student_name: str) -> str:
-    """姓名里带班级时（如「林晓 208班」）拆出来填进信息栏。"""
+    """姓名里带班级时（如「许雅煊 208班」）拆出来填进信息栏。"""
     match = re.search(r"\d{1,3}\s*班|[A-Za-z]{1,4}\s*班", student_name or "")
     return match.group(0).replace(" ", "") if match else ""
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "") or default)
+    except (TypeError, ValueError):
+        return default
+
+
 # 单篇批改的总时长预算（秒）。预算吃紧后跳过可选的增强步骤（篇幅压缩、联网语料），
 # 核心步骤（识别、批改、报告、PDF）不受影响，前端不会无限等待。
-GRADE_TIME_BUDGET = 300.0
+# 提示词接入批改技能后单次调用明显变长，默认预算由 300 秒放宽到 600 秒，可用环境变量覆盖。
+GRADE_TIME_BUDGET = _env_float("ESSAY_GRADE_BUDGET", 600.0)
+# 主批改调用的 (连接超时, 读取超时)：长提示词 + 长 JSON 输出，读取超时同样放宽
+GRADE_MAIN_TIMEOUT = (20, int(_env_float("ESSAY_GRADE_READ_TIMEOUT", 600.0)))
 # 剩余预算低于该值时不再启动可选步骤
 _OPTIONAL_STEP_MIN_SECONDS = 20.0
 
@@ -258,6 +270,7 @@ def grade_essay(
     mode: str = "traditional",
     handwriting_strict: bool = True,
     word_count_eval: bool = False,
+    skill_level: str = "",
 ) -> dict:
     """执行一次完整批改，返回前端约定的结果字典。
 
@@ -288,6 +301,8 @@ def grade_essay(
 
     innovative = str(mode or "traditional").strip().lower() == "innovative"
     if innovative:
+        if essay_type != "小作文":
+            raise GradeError("创新模式仅适用于小作文；读后续写请使用常规批改", steps)
         # 创新模式自带高考压分红线，固定用高考常规评分标准并始终评分
         rubric = "gaokao"
         scoring_enabled = True
@@ -409,6 +424,7 @@ def grade_essay(
             scoring_enabled=scoring_enabled,
             train_requirements=train_requirements,
             word_range=(target_words, compress_low, compress_high),
+            skill_level=resolve_skill_level(provider, model, skill_level),
         )
         user_prompt = prompts.build_grade_user_prompt(
             student_name=student_name,
@@ -435,6 +451,7 @@ def grade_essay(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             thinking_enabled=thinking_enabled,
+            timeout=GRADE_MAIN_TIMEOUT,
         )
     except ai_client.AIError as exc:
         add_step("AI 批改", str(exc), "失败")

@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
+from .config import (HANDWRITING_KEYS, HANDWRITING_LABELS,
+                     handwriting_adjustment_for)
 from .prompts import ERROR_TYPES
 from .text_utils import truncate
 
@@ -143,25 +145,14 @@ def normalize_report(
         if content is not None:
             content_score = int(round(_clamp(content, 0, max_score)))
 
-            adjustment = _as_float(raw.get("handwriting_adjustment"))
-            if adjustment is None and handwriting:
+            # 书写加减分由后端按卷面五维平均分统一计算，模型给的值一律不采用
+            average = 0.0
+            if handwriting:
                 try:
                     average = float(handwriting.get("average", 0) or 0)
                 except (TypeError, ValueError):
                     average = 0.0
-                # 五项全 0 表示图片里没有手写信息，不参与加减分
-                if average > 0:
-                    if average >= 9:
-                        adjustment = 2
-                    elif average >= 8:
-                        adjustment = 1
-                    elif average >= 5:
-                        adjustment = 0
-                    elif average >= 4:
-                        adjustment = -1
-                    else:
-                        adjustment = -2
-            handwriting_adjustment = int(round(_clamp(adjustment or 0, -2, 2)))
+            handwriting_adjustment = handwriting_adjustment_for(average)
             total_score = int(round(_clamp(content_score + handwriting_adjustment, 0, max_score)))
             # 档位印在「作文内容得分」一行，必须与内容分对应，不能跟着总分走
             band = band_for_score(content_score, rubric_config)
@@ -234,10 +225,30 @@ def normalize_report(
         except (TypeError, ValueError):
             handwriting_average = None
 
+    # 读后续写专用：情节梗概 / 情节判断（真实性 + 贴合主题）/ 叙述节奏观察（不计分）
+    plot_summary = _clean_text(raw.get("plot_summary") or raw.get("plot_outline") or "", 600)
+    plot_judgement = _clean_text(raw.get("plot_judgement") or raw.get("plot_check") or "", 600)
+    pacing_note = _clean_text(raw.get("pacing_note") or raw.get("pacing") or "", 400)
+
+    # 语料里的高分高级句式（每篇一条）
+    pattern_raw = raw.get("sentence_pattern")
+    sentence_pattern = None
+    if isinstance(pattern_raw, dict):
+        pattern = _clean_text(pattern_raw.get("pattern") or pattern_raw.get("skeleton"), 200).strip()
+        example = _clean_text(pattern_raw.get("example") or pattern_raw.get("sample"), 400).strip()
+        if pattern or example:
+            sentence_pattern = {
+                "pattern": pattern,
+                "meaning": _clean_text(pattern_raw.get("meaning") or pattern_raw.get("note"), 200).strip(),
+                "example": example,
+                "usage": _clean_text(pattern_raw.get("usage") or pattern_raw.get("where"), 200).strip(),
+            }
+
     return {
         "content_score": content_score,
         "handwriting_adjustment": handwriting_adjustment,
         "handwriting_average": handwriting_average,
+        "handwriting": handwriting or {},
         "handwriting_note": _clean_text(raw.get("handwriting_note") or "", 400),
         "total_score": total_score,
         "max_score": max_score,
@@ -248,6 +259,10 @@ def normalize_report(
         "polished_essay": _clean_text(raw.get("polished_essay") or raw.get("revised_essay") or "", 8000),
         "glossary": glossary,
         "corpus": corpus,
+        "sentence_pattern": sentence_pattern,
+        "plot_summary": plot_summary,
+        "plot_judgement": plot_judgement,
+        "pacing_note": pacing_note,
         "spelling_errors": spelling_errors,
         "teacher_note": _clean_text(raw.get("teacher_note") or "", 500),
     }
@@ -798,6 +813,7 @@ def normalize_innovative(
     sheet["max_score"] = report["max_score"]
     sheet["band"] = report["band"]
     sheet["level"] = report["level"]
+    sheet["handwriting"] = handwriting or {}
     raw_sheet = raw.get("sheet") if isinstance(raw.get("sheet"), dict) else {}
     sheet["level_note"] = _sheet_text(raw_sheet.get("level_note"), 16)
     if not sheet.get("focus"):
@@ -808,6 +824,24 @@ def normalize_innovative(
     sheet["write_lines"] = int(_clamp(lines, 2, 5)) if lines else 3
     report["sheet"] = sheet
     return report
+
+
+def handwriting_line(handwriting: dict | None) -> str:
+    """卷面五维 + 平均分的一行文本（评分表、精批单与前端共用）。"""
+    if not handwriting:
+        return ""
+    dims = []
+    for key in HANDWRITING_KEYS:
+        try:
+            value = int(round(float(handwriting.get(key, 0) or 0)))
+        except (TypeError, ValueError):
+            value = 0
+        dims.append(f"{HANDWRITING_LABELS.get(key, key)} {value}")
+    try:
+        average = float(handwriting.get("average", 0) or 0)
+    except (TypeError, ValueError):
+        average = 0.0
+    return "、".join(dims) + f"，平均 {average:.1f} / 10"
 
 
 def _fix_exercise_line(item: dict) -> str:
@@ -857,6 +891,9 @@ def _render_innovative_markdown(report: dict) -> str:
     )
     if sheet.get("handwriting_tip"):
         lines.extend(["", f"卷面提醒：{sheet['handwriting_tip']}"])
+    hw_line = handwriting_line(sheet.get("handwriting"))
+    if hw_line:
+        lines.extend(["", f"卷面评估（衡水体）：{hw_line}"])
     highlights = sheet.get("highlights") or []
     if highlights:
         lines.append("")
@@ -1001,7 +1038,18 @@ def render_markdown(
     handwriting_sentence = _handwriting_sentence(handwriting)
     if handwriting_sentence and "书写" not in overall:
         overall = f"{overall}\n\n{handwriting_sentence}"
-    lines.extend([_section(section, "整体评价"), "", overall, ""])
+    lines.extend([_section(section, "整体评价"), ""])
+    # 读后续写：整体评价必须先交代情节梗概与情节判断，叙述节奏只作反馈
+    if report.get("plot_summary"):
+        lines.append(f"**情节梗概**：{report['plot_summary']}")
+        lines.append("")
+    if report.get("plot_judgement"):
+        lines.append(f"**情节判断**：{report['plot_judgement']}")
+        lines.append("")
+    if report.get("pacing_note"):
+        lines.append(f"**叙述节奏（只作反馈，不计入评分）**：{report['pacing_note']}")
+        lines.append("")
+    lines.extend([overall, ""])
 
     section += 1
     lines.extend([_section(section, "评分表"), ""])
@@ -1017,21 +1065,22 @@ def render_markdown(
                 average = float(handwriting.get("average", 0) or 0)
             except (TypeError, ValueError):
                 average = 0.0
+            # 卷面五维评估结果直接写进评分表，供教师点评卷面
+            lines.append(f"| 卷面评估（衡水体） | {_cell(handwriting_line(handwriting))} |")
             adjustment_text = f"{adjustment:+d}" if adjustment else "0"
-            note = (report.get("handwriting_note") or "").strip()
-            # 单元格已经写了 +1/-1，去掉说明末尾重复的「，加1分」「，扣2分」
-            note = re.sub(r"[，,]?\s*(?:可)?(?:上|下)?(?:加|扣|调)?\s*\d+\s*分[。.]?$", "", note).strip()
-            if note and "书写" in note:
-                detail = note.rstrip("。")
-            elif note:
-                detail = f"书写平均分 {average:.1f}/10，{note.rstrip('。')}"
+            if adjustment > 0:
+                reason = "平均分高于 8.5，加 2 分"
+            elif adjustment < 0:
+                reason = "平均分低于 7.5，扣 2 分"
             else:
-                detail = f"书写平均分 {average:.1f}/10"
-            lines.append(f"| 书写加分/扣分 | {adjustment_text}（{detail}） |")
+                reason = "平均分在 7.5–8.5 之间，不加减分"
+            note = (report.get("handwriting_note") or "").strip().rstrip("。")
+            detail = f"{reason}；{note}" if note else reason
+            lines.append(f"| 书写加分/扣分 | {adjustment_text}（{_cell(detail)}） |")
         elif adjustment:
             lines.append(f"| 书写加分/扣分 | {adjustment:+d} |")
         else:
-            lines.append("| 书写加分/扣分 | 0（书写评分未提供，请人工复核） |")
+            lines.append("| 书写加分/扣分 | 0（卷面评估未提供，请人工复核） |")
         lines.extend(
             [
                 "",
@@ -1118,6 +1167,17 @@ def render_markdown(
             lines.append(line)
     else:
         lines.append("（AI 未返回语料积累。）")
+    pattern = report.get("sentence_pattern")
+    if pattern:
+        lines.append("")
+        head = f"**高分句式**：{pattern.get('pattern') or ''}".rstrip()
+        if pattern.get("meaning"):
+            head += f"（{pattern['meaning']}）"
+        lines.append(head)
+        if pattern.get("example"):
+            lines.append(f"- 例句：{pattern['example']}")
+        if pattern.get("usage"):
+            lines.append(f"- 用在哪：{pattern['usage']}")
     lines.append("")
 
     return "\n".join(lines).strip() + "\n"
@@ -1144,6 +1204,9 @@ def summarize_for_teacher(report: dict, student_name: str) -> dict:
         "content_score": report.get("content_score"),
         "handwriting_adjustment": report.get("handwriting_adjustment"),
         "handwriting_average": report.get("handwriting_average"),
+        "handwriting": report.get("handwriting") or {},
+        "plot_judgement": report.get("plot_judgement") or "",
+        "pacing_note": report.get("pacing_note") or "",
         "errors": errors,
         "spelling_errors": report.get("spelling_errors") or [],
         "teacher_note": report.get("teacher_note") or "",

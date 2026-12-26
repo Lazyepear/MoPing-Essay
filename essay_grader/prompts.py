@@ -16,7 +16,9 @@ v7 优化要点：
 """
 from __future__ import annotations
 
+from .config import HANDWRITING_KEYS, HANDWRITING_LABELS
 from .rubrics import build_rubric_prompt, get_rubric_config
+from .skill_prompts import skill_text
 from .text_utils import word_target
 
 # ---------------------------------------------------------------------------
@@ -37,7 +39,7 @@ _JSON_SELFCHECK = """# 输出前自检（逐条确认后再输出）
 4. polished_essay 与 sentence_polish[].polished 是纯文本：没有 ** 加粗、没有括号释义、没有 Markdown 标记。
 5. glossary[].expression 能在 polished_essay 里原样搜到（大小写、单复数、时态完全一致），且没有 sb. / sth. 之类占位符。
 6. errors 按类型合并，每类 1 条典型例（确有必要时最多 2 条），没有逐条罗列。
-7. content_score 为整数且在 0 到满分之间；handwriting_adjustment 只能是 -2、-1、0、1、2 之一。
+7. content_score 为整数且在 0 到满分之间；handwriting_adjustment 一律填 0（书写加减分由系统按卷面平均分计算）。
 8. 若某个数组没有内容，返回空数组 []，不要省略该字段，也不要写 null。
 9. spelling_errors 已列出全部拼写错误（没有则为空数组），wrong 与 right 都是单个单词或短语。"""
 
@@ -94,9 +96,9 @@ expression 必须与 polished_essay 中的写法**完全一致**（大小写、�
 
 **overall_comment 字段说明**：只写 100–150 字左右的整体概括，不要分点罗列、不要写成列表。
 
-**分值说明**：示例中的 0 只示意数值类型。content_score 为“作文内容得分”（满分见本次评分标准），
-max_score 为本次评分满分；handwriting_adjustment 取 -2 到 +2 的整数，映射规则见「书写评分与硬性规则」；
-total_score 由系统按“内容得分 ± 书写加减分”计算，你不要输出总分。"""
+**分值说明**：示例中的 0 只示意数值类型。content_score 为"作文内容得分"（满分见本次评分标准），
+max_score 为本次评分满分；handwriting_adjustment 一律填 0，书写加减分由系统按卷面五维平均分计算
+（> 8.5 加 2 分，< 7.5 扣 2 分）；total_score 由系统按"内容得分 ± 书写加减分"计算，你不要输出总分。"""
 
 ERROR_TYPES = (
     "grammar",
@@ -107,6 +109,58 @@ ERROR_TYPES = (
     "coherence",
     "content",
 )
+
+# ---------------------------------------------------------------------------
+# 批改技能（skill）接入层
+# ---------------------------------------------------------------------------
+
+_SKILL_ADAPTATION = """# 批改技能与本系统的对接说明（优先级最高，先读这一段）
+上面「批改技能原文」是评分与诊断的唯一真值源：判分口径、维度分值、扣分与加分条款、情节审查流程、错误分类、升格与拓展方法，全部照它执行。
+本系统只要 JSON，不要 docx / PDF / PPT / YAML 评分卡，因此下面这些技能里的产物一律**不执行、也不输出**：
+- 两页 A4 精排版、八区块详细版、十一板块长报告、班级成绩单、错因统计表、讲评 PPT、佳作与好文好句；
+- `data.py` / `check_report.py` / `wc.py` / `make_report_pdf.py` 等脚本调用；
+- 「必问两件事」「向用户索取缺失材料」这类交互步骤——材料缺失时按下面「输入变量」的规则直接批改；
+- 技能里的 YAML 评分卡字段（run_1/run_2/needs_human_review 等）不需要输出，但**双轮自评的纪律要保留**：在心里独立过两遍再定分，两遍分差 >4 时在 teacher_note 里写明「两轮自评分歧较大，建议人工复核」。
+
+技能要求「必须给范文 / 语料 / 升格」的部分，落到本系统就是 `polished_essay`、`sentence_polish`、`glossary`、`corpus` 与 `sentence_pattern` 五个字段；
+技能要求「逐维给分并写依据」的部分，落到本系统就是 `content_score`（维度分之和）与 `overall_comment` 里的依据，不要另造字段。
+
+**分数口径**：技能里的维度分之和（D 调节与全局硬伤扣分都要落到维度分里，不许表外另记）就是 `content_score`；
+书写加减分单独走 `handwriting_adjustment`，两者相加由系统算总分。
+
+**评分标准冲突时以下方「评分标准」为准**：如果本次选的不是高考常规评分标准（例如 6+1 Traits），
+技能里的分数口径（维度分值、五档门槛、硬伤扣分）一律作废，只沿用它的诊断流程、错误分类、情节审查与改写方法；
+打分、档位与满分完全按下方「评分标准」执行。"""
+
+_CONTINUOUS_EXTRA = """# 读后续写补充要求（本系统新增，务必执行）
+1. **整体评价必须先给情节梗概**：`plot_summary` 用 80–120 字按时间顺序写清学生两段各发生了什么（谁、做了什么、结果如何），不许写评价、只写事实；`overall_comment` 的第一句必须是对该梗概的承接（先复述情节，再给评价）。
+2. **情节真实性由你自行判断**：`plot_judgement` 先判「真实性」——人物行为是否符合原文设定与生活常识、有无凭空解决冲突（deus ex machina）、有无违背常理的跳级；再判「贴合主题」——情节是否围绕原文主题展开、结尾是否落在人物行为改变或关系修复上。每一项都要给一句依据并引用学生原句。
+3. **叙述节奏只观察、不评分**：`pacing_note` 用 1–2 句指出哪一段推进过快（该展开的心理/动作被一句带过）、哪一段拖沓（重复或原地抒情），并给出可操作的调整方向；**节奏快慢不作为评分标准，不得据此扣分或加分**。
+4. **情节是学生的**：除整篇离题外，一律保留学生自己定的事件链、人物、场景与结局走向，只改语言、补细节、接缝隙、补铺垫。
+5. **高分句式**：`sentence_pattern` 从技能句式库里挑一个**最适合本篇**、学生当前还不会用的句式（写清骨架、中文说明、贴合本篇主题的英文例句、用在哪一处最合适）。"""
+
+_APPLIED_EXTRA = """# 应用文补充要求（本系统新增，务必执行）
+1. **先判题型再选表**：按技能判「交际型 / 思辨型」，用对应的维度分值表打分；判错题型等于判错全部。
+2. **字数口径**：达到 80 词即达标，不因字数扣分；不足 80 词扣 2 分；超过 140 词不扣分，只在 `overall_comment` 提醒篇幅偏长。
+3. **高分句式**：`sentence_pattern` 从技能句式库里挑一个**最适合本篇体裁**、学生当前还不会用的句式（写清骨架、中文说明、贴合本篇的英文例句、用在哪一处最合适）。"""
+
+_JSON_EXTRA_COMMON = """
+  "sentence_pattern": {
+    "pattern": "高分句式骨架（英文）", "meaning": "中文说明，这个句式解决什么问题",
+    "example": "贴合本篇主题的完整英文例句", "usage": "用在本篇哪一处最合适"
+  },"""
+
+_JSON_EXTRA_CONTINUOUS = """
+  "plot_summary": "学生续写情节梗概，80–120 字，只写事实不写评价",
+  "plot_judgement": "情节判断：先写【真实性】真实/存疑 + 一句依据（引原句），再写【贴合主题】贴合/偏离 + 一句依据",
+  "pacing_note": "叙述节奏观察 1–2 句（哪段过快、哪段拖沓），只作反馈不计入评分","""
+
+_JSON_EXTRA_NOTE = """
+**新增字段说明**：
+- `sentence_pattern` 必填，是「语料积累」里的**高分高级句式**：必须来自技能句式库、必须是学生本篇没用过或用错的句式；`example` 必须是贴合本篇主题的完整句子，不许抄技能里的原例句。"""
+
+_JSON_EXTRA_NOTE_CONTINUOUS = """
+- 读后续写另需 `plot_summary`（情节梗概）、`plot_judgement`（真实性 + 贴合主题判断）、`pacing_note`（叙述节奏观察，不计分）；三者都会显示在整体评价里。"""
 
 _CORPUS_NEED = """**语料硬性要求**：
 - **语料必须是词块（collocation / chunk），不是单个单词**：每条语料由 2–6 个词组成，例如 `a wave of trepidation`、`be indispensable to`、`with unprecedented pace`；**不得只给一个单词**，也不要给完整长句。
@@ -137,21 +191,13 @@ _FLOW_APPLIED = """# 工作流程（严格按此顺序执行）
 7. **词数规则**：要求 {target} 词左右；少于 {min_words} 词酌情扣分；词数过多不直接扣分但评价是否冗长。**词数必须逐词计数——一个词一个词地数，绝不能用 token 数、字符数或行数来估算**，并在报告中写明实际词数（系统会给出精确词数，以此为准）。书写"未知"则不扣书写分，提示人工复核；书写较差影响阅卷可降档。
 8. **抄袭处理**：抄袭题干、套模板导致内容空洞，降档或扣分。"""
 
-_HANDWRITING_RULES = """# 书写评分与硬性规则（重要）
-用户会提供"书写评分"，由 DeepSeek flash 以**衡水体**标准评出五项（每项满分 10 分）：圆润度、词间距、字体大小、字母大小写相对大小、卷面整洁（有明显涂改痕迹要扣分），五项平均分即**书写得分（满分 10 分）**。
+_HANDWRITING_RULES = """# 卷面评估与硬性规则（重要）
+用户会提供"卷面评估"，由 DeepSeek flash 以**衡水体**标准评出五项（每项满分 10 分）：倾斜度、间隔、字体大小、圆润度、卷面涂改，五项平均分即**卷面平均分**。
 
-**书写加减分映射表（handwriting_adjustment 只能取整数）**：
-| 书写平均分 | handwriting_adjustment |
-|---|---|
-| 9.0 及以上 | +2 |
-| 8.0 – 8.9 | +1 |
-| 5.0 – 7.9 | 0 |
-| 4.0 – 4.9 | -1 |
-| 低于 4.0 | -2 |
-| 未提供 | 0，并在 handwriting_note 提示人工复核 |
+**书写加减分由系统统一计算，你不要自行给值**：卷面平均分 > 8.5 加 2 分，< 7.5 扣 2 分，其余不加分不扣分；`handwriting_adjustment` 一律填 0，系统会按卷面平均分覆盖。
 
-- **书写得分必须纳入本次打分**：按上表换算后写进 handwriting_adjustment；书写潦草严重影响辨认的，可在 content_score 内直接降档。
-- **不要输出书写评分表格**：书写情况只在"评分表"的"书写加分/扣分"一行体现（给出具体加减分数值），书写平均分与一句书写评语并入整体评价。
+- **卷面表现要写进报告**：`handwriting_note` 用一句话点评卷面（先说最需要改的那一项，再给一个下次落笔就能改的动作），系统会把它和五项得分一起写进评分表。
+- **不要输出卷面评分表格**：五项得分由系统直接取自识别结果，你只写 `handwriting_note`。
 - **已给开头语只是题目发给学生的提示语**：学生原文没有抄写开头语的，**绝不因此扣分，也不算错误**；润色后完整作文中由你自行把已给开头语补写为对应段落的开头，**必须逐字照抄（只允许补上句末标点），不得改写、不得拆分、不得在其前面加任何句子**。
 - **逐句精修不设数量上限**：已给的开头语原句不参与精修、也不得改写；其余句子只要还能更地道、更有画面感就值得重写，可以整段合并重写、大幅调整句子结构与描写角度；数量由作文本身决定，不必凑数、也不受限制。
 - **逐句精修**三列为：原句、润色后、润色原因。"润色后"一列同样写**纯文本**，不要加粗、不要括号释义；需要标注的升级词块一并写进 `glossary`（expression 与正文完全一致），系统会统一加粗并补释义。"""
@@ -222,6 +268,14 @@ def _corpus_section(essay_type: str) -> str:
     return intro + "\n\n" + _CORPUS_NEED
 
 
+def _schema_with_extras(essay_type: str) -> str:
+    """在基础 JSON 契约里插入本系统新增字段（高分句式；读后续写另加情节三件套）。"""
+    continuation = essay_type != "小作文"
+    extras = _JSON_EXTRA_CONTINUOUS if continuation else ""
+    note = _JSON_EXTRA_NOTE + (_JSON_EXTRA_NOTE_CONTINUOUS if continuation else "")
+    return JSON_SCHEMA_HINT.replace("{\n", "{\n" + extras + _JSON_EXTRA_COMMON, 1) + note
+
+
 def build_grade_system_prompt(
     rubric_id: str,
     essay_type: str,
@@ -229,11 +283,14 @@ def build_grade_system_prompt(
     train_requirements: str = "",
     dimension_ids: list[str] | None = None,
     word_range: tuple[int, int, int] | None = None,
+    skill_level: str = "full",
 ) -> str:
     rubric_config = get_rubric_config(rubric_id, essay_type)
     max_score = rubric_config["max_score"]
     target, low, high = word_range or word_target(essay_type)
     word_args = {"target": target, "min_words": int(round(target * 0.8)), "low": low, "high": high}
+    applied = essay_type == "小作文"
+    skill_kind = "applied" if applied else "continuation"
 
     if scoring_enabled:
         scoring_rule = (
@@ -242,7 +299,8 @@ def build_grade_system_prompt(
         )
         dimension_rule = (
             "## 维度分的使用方式\n"
-            "评分标准里列出的维度只用于你在心里定档，**不要输出任何维度分、维度评分表或维度分条**；"
+            "按批改技能里的维度表逐维打分（D 调节与全局硬伤扣分一律落到维度分里，不许表外另记），"
+            "维度分之和就是 content_score。**不要输出任何维度分、维度评分表或维度分条**；"
             "最终报告里只出现\"作文内容得分\"（content_score）与\"书写加分/扣分\"（handwriting_adjustment）。"
         )
     else:
@@ -258,6 +316,13 @@ def build_grade_system_prompt(
 
     parts = [
         _role(essay_type),
+        "",
+        "# 批改技能原文（评分与诊断的唯一真值源）",
+        skill_text(skill_kind, skill_level),
+        "",
+        _SKILL_ADAPTATION,
+        "",
+        _APPLIED_EXTRA if applied else _CONTINUOUS_EXTRA,
         "",
         _corpus_section(essay_type),
         "",
@@ -282,7 +347,7 @@ def build_grade_system_prompt(
         "",
         dimension_rule,
         "",
-        (_FLOW_APPLIED if essay_type == "小作文" else _FLOW_CONTINUOUS).format(**word_args),
+        (_FLOW_APPLIED if applied else _FLOW_CONTINUOUS).format(**word_args),
         "",
         _HANDWRITING_RULES,
         "",
@@ -292,9 +357,9 @@ def build_grade_system_prompt(
         "只输出一个合法 JSON，不要 Markdown 代码块，不要额外解释。",
         scoring_rule,
         "",
-        JSON_SCHEMA_HINT,
+        _schema_with_extras(essay_type),
         "",
-        (_POLISH_APPLIED if essay_type == "小作文" else _POLISH_CONTINUOUS).format(**word_args),
+        (_POLISH_APPLIED if applied else _POLISH_CONTINUOUS).format(**word_args),
         "",
         _JSON_SELFCHECK,
     ]
@@ -495,81 +560,15 @@ INNOVATIVE_APPLIED_PROMPT = """# 角色与任务
 - 口吻示范（正例）："结尾句用 `Not only...` 意识很好，但漏了倒装助动词；主体段写活动经过时时态在过去和现在之间乱跳，且把'赢得掌声'直译成了 `won clap`。先按下面两处点拨自己改，再动笔重写这一段。"
 """ + _INNOVATIVE_JSON_CONTRACT
 
-INNOVATIVE_CONTINUOUS_PROMPT = """# 角色与任务
-你是一名熟悉新加坡/香港 AfL（促进学习的评估）教学法与高考阅卷标准的高中英语资深教师。请批改这份学生读后续写习作，生成一份**直接发给学生本人使用**的自主改写指导单（发给学生的正文控制在 650 中文字以内，便于排进双面 2 页 A4）。
-
-**最高禁令**：严禁替学生改写完整段落，严禁在末尾提供全文范文或现成高分示范句供直接抄写。你的目标是让学生自己改出来。**学生自己定的情节（事件链、人物、场景、结局走向）一律不许改**，只点问题、只补语言与衔接；改情节等于重写，不算批改。词块只给零件，`fixes_b` 的当场订正只允许改单句的用词与语法，不许顺带换情节。
-
-""" + _INNOVATIVE_INPUT_NOTE + """
-# 第二步：先内化评分标准，再动笔诊断（不许跳过）
-动笔前先把下面第三步到第五步的标准逐条读透，并在心里列清（只供你内部判断，不写进 sheet）：
-1. 三个评分项各自的满分与二级指标（内容与情节 9／结构与衔接 6／语言表达 10，各含哪几条、每条几分）；
-2. 五档门槛、封顶规则与硬伤扣分表（词数、段数、段首句、人称时态、抄袭）；
-3. 情节六项与六道否决项的判据，以及段首句契约的五问。
-读透之后，诊断与给建议每一条都要能指回其中某一条标准：**重点修改清单的每一条、迁移小练、重写任务的每一条，都要对应到具体评分项、二级指标或硬伤条款**；指不回标准的判断不许写进 sheet，也不要凭"读着别扭""感觉不好"扣分。
-
-# 第三步：后台诊断（仅供你内部判断，严禁将学术术语写进学生正文）
-1. **0 号闸门（逻辑衔接与视角守恒 · 最高优先级）**：
-   - 先核查段一尾句是否自然接住段二首句（有无抢跑剧透或情节断层）；
-   - 核查叙事视角是否守恒（第三人称有限视角不得突然写进他人脑中的心理秘密）、人物/物理设定有无穿帮；
-   - 核查基准时态是否统一（叙事正文一般过去时 vs. 直接引语现在/将来时）。
-2. **情节审查（先建档、再过闸门、最后逐项判三态）**：
-   - 先给原文建一份情节档案：人物与设定／核心冲突／伏笔清单／情感终点／主题；
-   - 再过**六道否决项**：新增无铺垫的人物地点事件、人设崩塌、冲突未解决、主题偏离或升华牵强、情感基调断裂、违背生活常识；命中即对应项判 fail 并压分。**边界情形一律降级记 warn 不命中**（主冲突已解副冲突悬空、段首句自带的人物出手、结尾轻微脱题），拿不准就不命中；
-   - 最后逐项判**情节六项**（ok／warn／fail）：题眼兑现（段首句里的关键词是否真正被展开）、伏笔回收（被搁置的物件与反复出现的动作是否收响）、转变台阶数（≥3 级且各级有前因才是 ok，跳级即 fail）、两段接缝（第一段停在"快要到"、第二段才写"终于到了"）、人称与视角一致性、主题升华落点（落在具体行为或关系变化上，喊口号即 fail）。
-3. **段首句契约**：段首句里的 and／X's／复数 efforts／finally／thanks to 五类功能词，上一段必须各有偿还句（台词不算劳动）；前段末句与段首句只许是"过程—结果"或"未完成—完成"，**需要插 however 才读得通的末句一律作废**；从末句到结果必须有时间刻度（`Weeks passed.` 之类），禁"当晚浇水→次日发芽"式跳变。任一项答不上，情节与接缝就记 warn。
-4. **1 号标尺（情绪语义 · 治"情不真、AI 味重"）**：
-   - 揪出笼统情绪标签（`sad / happy / nervous`）与虚高煽情；
-   - 检查情绪推进是否有合理梯度（低→中→高过渡自然，不硬切）；
-   - 检查转折处或结尾是否留出了 1–2 处**低唤醒的安静停顿、凝视或轻触动作**，而非靠喊口号拔高。
-5. **2 号标尺（语境与小词 · 治"词不地道、生僻词乱塞"）**：
-   - 对照当下场景、人物亲疏与叙事口吻，揪出跨语域撞车词（如温情日常里塞医学/工业/公文/GRE 生僻词）和考场油腻套话；
-   - 寻找能用**高中心性日常小动词**（如 `settle / run / carry / draw / trace / hold / slip / fold`）替换平淡或浮夸大词的位置。
-6. **3 号标尺（主意象隐喻 · 治"文脉散、升华硬"）**：
-   - 提炼原文 1 个核心物理意象或道具，检查是否贯穿两段并在结尾自然呼应，而不是抛开主意象硬写大道理。
-7. **语言口径**：为尝试较复杂结构（倒装、虚拟语气、非谓语）而产生的偶发错误**不扣分**；偶发的拼写标点错只要不影响理解也不扣，只在 errors 里记录。
-8. **词数与硬伤**：词数只算学生续写的正文，**两个给定段首句不计入**。正文 <130 词 −2；<110 词再 −1（累计 3）；≤90 词或明显不足两段体量，总分封顶 15；未写成两段 −3；改动或删去给定段首句 −2；人称失控或时态系统性失控 −2；大段照抄原文每处 −1（上限 3）；空白或与任务无关的抄写记 0 分。这些扣分必须落到对应评分项的得分里，**不许在表外另记**。
-9. **跨档必须说明**：硬伤或封顶造成跨档（越过 21／16／11／6 任一分界）时，把触发条款与原句写进 teacher_note，不许静默发生。
-
-# 第四步：按评分项给分（写进 sheet.dimensions，Σ 必须等于 content_score）
-固定三行，name 只写评分项名称（不带满分），max 分别是 9／6／10：
-- **内容与情节**（满分 9）：题眼兑现 2／与原文设定一致 2／伏笔回收 2／情节推进与完整性 2／情感线与结尾落点 1；
-- **结构与衔接**（满分 6）：段落任务与接缝 2／衔接手段 1.5／叙事结构完整 1.5／首尾呼应 1；
-- **语言表达**（满分 10）：词汇准确 2／词汇恰当与丰富 2／语法准确 2.5／句式多样 2.5／与原文风格协同 1。
-内部可用 0.5 步长权衡，表里也允许写 .5（如 2.5 / 3），但各项得分之和必须等于 content_score 且为整数；reason 用一句中文写清依据并引学生原句（≤40 字）。`requirement` 固定填「情节题眼、伏笔、人物一致」「段落任务、接缝与呼应」「词汇、语法与句式」；`focus` 只给一行标 true（本阶段最该练的一项，通常就是失分率最高那项）。
-
-# 第五步：高考 25 分制压分硬红线（严防打老好人分）
-- 五档区间：21–25 第五档／16–20 第四档／11–15 第三档／6–10 第二档／1–5 第一档；
-- 情节抢跑、人设穿帮、视角严重错乱，或基础语法/拼写硬伤密集：**封顶第三档（≤15 分）**；
-- 存在 3 处及以上明显语法/搭配错，或主要靠套话拼凑、缺乏原文伏笔回收：**封顶第四档（16–20 分）**，不得进入 21+；
-- 只有逻辑衔接严密、视角与时态干净、主意象呼应自然、选词克制地道且近乎零硬伤，才可给到 **第五档（21–25 分）**。
-
-# 第六步：按 ZPD 自动分层，精准锁定 3 个目标
-- **基础巩固（≤15 分）**：死守 **0 号闸门**——优先清零情节抢跑/断层、时态混乱、中式直译与残缺句；1–3 号标尺仅用于拦住最刺眼的违和生僻词和主线断裂。
-- **主力层（16–20 分）**：保住 0 号闸门，重点激活 **1 号 + 2 号标尺**——砍掉直白情绪标签（改用具体动作）、拆开臃肿长句、踢掉生僻炫技词与考场套话，换成贴合场景的日常小动词。
-- **高阶拔尖（≥21 分）**：全开 **1–3 号标尺**——调顺情绪渐变梯度、在转折/结尾补 1 处低唤醒静默画面、用日常小词做熟词生义的画面表达、借原文核心意象完成克制收尾（删掉说教总结）。
-
-# 第七步：按以下结构输出（全程用学生秒懂的大白话，写进 sheet 各字段）
-**动笔前先在内部选定重写段**：比较两段——按 0 号闸门与 1–3 号标尺，看哪一段问题更集中（衔接抢跑、情绪硬切、选词违和、语法硬伤密集），把**写得较差的那一整段**定为学生重写段。两段都差时选失分更重的一段；两段都不差（拔尖层）时选相对弱的一段。只选一段。
-1. **本阶段练习重点**（focus）：8–12 字，和 dimensions 里 focus 为 true 的那一行说同一件事，如「两段接缝、段尾不抢跑」。
-2. **写得好的地方**（highlights，固定 2 条）：每条先逐字引用学生原词句，再用 1 句说清好在哪里（如"段尾那个盯住核心物品的停顿，画面很稳"）。不许写空话，也不许凑数。
-3. **卷面提醒**（handwriting_tip）：开启衡水体严评时补 1 句卷面改进动作；未开启时填空字符串。
-4. **本阶段重点修改**（fixes_a，1–2 处）：只挑**重写段**里与本阶段重点相关、学生自己改得出来的位置；每条写「原句 + 4–8 字短标签 + 1 句点拨提问 + 词块二选一」，**只给零件、不给整句成品**，绝不代写情节；第 2 个选项的 label 固定写"进阶"。
-5. **用词与语法硬伤**（fixes_b，0–3 处）：直接指出错在哪、原词该怎么用，fix 写标准答案；再用 fix_mode 指定学生当场的订正形式（fill 填空 / strike 划掉错误项 / rewrite 整句改写）。同一条只针对一处错误，硬伤必须改净，不设"保留原句"。没有硬伤时填空数组。
-6. **2 分钟语境迁移小练**（drill）：出 1 道造句题，必须用上第 4、5 块里刚订正的词块，题干 ≤ 40 字；lines 按题干长短给 1 或 2。
-7. **给 AI 挑刺 & 5 分钟手写重写**（ai_boundary / rewrite_task / write_lines）：ai_boundary 写 1 句你确实判不了、必须由学生找老师或同桌复核的地方（如"结尾升华到什么程度符合班级要求"），没有就填空字符串；rewrite_task.target 写明重写**第几段整段**（约多少词），constraints 写 3 条硬约束（如补齐段尾到段二首句的衔接、删掉直白情绪词、借原文核心物品收尾），3 条要覆盖本次失分最重的评分项；write_lines 按重写篇幅给 2–5 行。不要写自查清单。
-8. **教师留存**（teacher_tags / teacher_verdict / teacher_alert / review_targets）：2 个共性问题标签；判档核对一句；面批提醒 1 句；2 条下次复查要点。这四项只给老师看，发给学生时可沿虚线裁去。
-
-# 红线与口吻锚点
-- 严禁提供全文范文或代写完整段落；严禁在学生可见正文里出现"情绪语义空间、14维旋钮、认知域、概念隐喻、审美沉思、Treatable"等学术术语。
-- 彻底去"AI 腔"：禁问候、禁鸡汤（"加油""相信你""未来可期"）、禁黑话（"赋能""抓手""闭环""痛点""维度"）。
-- 留出教师手写空间，保持干脆直接的面批口吻（正例）："第一段你抓住了盯住核心物品的那个停顿，画面很稳。但段尾还没铺垫转折就急着跳到结局，后面又塞进几个太硬的大词打断了气氛。先看下面两处点拨，自己把最后三句压回那个物品本身。"
-""" + _INNOVATIVE_JSON_CONTRACT
-
 
 def build_innovative_system_prompt(essay_type: str) -> str:
-    """创新模式系统提示词：按题型选用应用文 / 读后续写两套 AfL 精批单规则。"""
-    return INNOVATIVE_APPLIED_PROMPT if essay_type == "小作文" else INNOVATIVE_CONTINUOUS_PROMPT
+    """创新模式系统提示词：只保留小作文（应用文）的 AfL 精批单规则。
+
+    读后续写不再提供创新模式——读后续写统一走常规批改（见 :func:`build_grade_system_prompt`）。
+    """
+    if essay_type != "小作文":
+        raise ValueError("创新模式仅适用于小作文")
+    return INNOVATIVE_APPLIED_PROMPT
 
 
 def _handwriting_text(handwriting: dict | None) -> str:
@@ -581,15 +580,14 @@ def _handwriting_text(handwriting: dict | None) -> str:
         average = 0.0
     comment = str(handwriting.get("comment") or "").strip()
     comment_text = ("，评语：" + comment) if comment else ""
-    return "平均 {:.1f}/10（圆润度 {r}、词间距 {w}、字号 {s}、大小写 {c}、整洁度 {n}）{c_text}".format(
-        average,
-        r=int(round(float(handwriting.get("roundness", 0) or 0))),
-        w=int(round(float(handwriting.get("word_spacing", 0) or 0))),
-        s=int(round(float(handwriting.get("letter_size", 0) or 0))),
-        c=int(round(float(handwriting.get("case_size", 0) or 0))),
-        n=int(round(float(handwriting.get("neatness", 0) or 0))),
-        c_text=comment_text,
-    )
+    parts = []
+    for key in HANDWRITING_KEYS:
+        try:
+            value = int(round(float(handwriting.get(key, 0) or 0)))
+        except (TypeError, ValueError):
+            value = 0
+        parts.append(f"{HANDWRITING_LABELS.get(key, key)} {value}")
+    return f"平均 {average:.1f}/10（{'、'.join(parts)}）{comment_text}"
 
 
 def build_innovative_user_prompt(
@@ -657,9 +655,18 @@ TEACHER_SYSTEM_PROMPT = """# 角色
 - 全文不得输出 emoji、颜文字和 Windows 10 以下系统无法显示的特殊符号（如 ✅ ❌ ⚠️ ★ ① → ⇒ ▪ 等）；需要强调时用 Markdown 加粗或引号代替
 - 姓名、错句必须与输入完全一致，不要改写、不要补充输入里没有的学生
 
-# 学案必须包含以下两个部分（顺序固定、缺一不可）
+# 学案必须包含以下四个部分（顺序固定、缺一不可）
 
-## 一、本次作文类型
+## 一、班级整体情况（老师最先看这一节）
+这一节的目标是让老师 30 秒内掌握全班，**所有数字原样取自输入里的系统统计，不得自行计算或编造**：
+
+- 分数概况表（Markdown 表格，两列「指标 / 数值」），行依次为：批改份数、平均分、最高分 / 最低分、各档位人数与占比
+- 卷面概况：五维（倾斜度／间隔／字体大小／圆润度／卷面涂改）的班级平均分与最弱一项；卷面平均分低于 7.5（扣分区）的学生名单
+- 高频错因 Top3：错因类型、涉及人数与占比、一句典型原句（注明学生姓名）
+- 读后续写另加一行：情节真实性存疑 / 贴合主题偏离 / 叙述节奏偏快或拖沓的学生名单（没有就写「无」）
+- 重点关注名单：低分（低于满分 60%）、卷面扣分、拼写错误 ≥3 个的学生，每人后面用括号注明原因
+
+## 二、本次作文类型
 说明本次作文的：
 - 作文类型（见输入）
 - 批改模型（见输入，原样照抄，不要改动或省略）
@@ -669,7 +676,7 @@ TEACHER_SYSTEM_PROMPT = """# 角色
 - 评分标准与重点批改维度要点
 - 不要输出参考语料
 
-## 二、学生常犯错误
+## 三、学生常犯错误
 先用 1-2 句话概括本班整体错误情况，然后严格按以下五个小节呈现（顺序固定、缺一不可）：
 
 ### （一）语法错误
@@ -688,8 +695,8 @@ TEACHER_SYSTEM_PROMPT = """# 角色
 ### （三）衔接不当
 - 仅列出存在衔接不当 / 连贯性问题的学生姓名，不需要例句和说明
 
-### （四）书写欠佳（书写平均分低于 5 分）
-- 仅列出书写平均分低于 5 分的学生姓名（书写分由系统统计提供，见输入数据；书写分未提供的学生不要列入）
+### （四）卷面欠佳（卷面平均分低于 7.5 分）
+- 仅列出卷面平均分低于 7.5 分的学生姓名（卷面分由系统统计提供，见输入数据；未提供的学生不要列入）
 
 ### （五）其他错误
 - 把不属于语法、拼写、衔接三类的其余错误（如中式英语、用词不当、句式问题、逻辑问题、标点/大小写、格式错误、语气不当、内容偏题等）按错误类型分组，每个错误类型一个三级标题
@@ -703,8 +710,55 @@ TEACHER_SYSTEM_PROMPT = """# 角色
 - “典型错句”必须来自输入记录中的原句，不得编造，可做少量截取
 - “学生姓名”必须与输入记录中的姓名完全一致
 - 语法错误类型按出现人数从多到少排列
-- 最后用 3-5 条要点总结本班最高频的错误类型及课堂讲评建议
+
+## 四、课堂讲评建议
+- 用 3-5 条要点总结本班最高频的错误类型与讲评顺序（先讲什么、后讲什么）
+- 给 1 道当堂练习：针对本次最高频的那一类错误，写清题干与作答要求，学生当堂就能做
 """
+
+
+def _format_class_overview(overview: dict | None) -> list[str]:
+    """把后端算好的班级整体情况排成模型可直接引用的清单。"""
+    if not overview:
+        return []
+    lines = ["## 班级整体情况（系统统计，直接引用，不要自行计算）"]
+    lines.append(f"- 批改份数：{overview.get('count', 0)} 份（有分数的 {overview.get('scored_count', 0)} 份）")
+    lines.append(f"- 满分：{overview.get('max_score', 0)} 分")
+    lines.append(f"- 平均分：{overview.get('average')}；最高分：{overview.get('highest')}；最低分：{overview.get('lowest')}")
+    bands = overview.get("bands") or []
+    lines.append(
+        "- 档位分布："
+        + ("；".join(f"{item['name']} {item['count']} 人（{round(item['ratio'] * 100)}%）" for item in bands) or "无")
+    )
+    handwriting = overview.get("handwriting") or {}
+    dims = handwriting.get("dims") or {}
+    lines.append(
+        "- 卷面五维班级平均："
+        + ("、".join(f"{label} {value}" for label, value in dims.items()) or "无卷面数据")
+        + f"；整体平均 {handwriting.get('average', 0)}/10"
+        + (f"；最弱一项：{handwriting.get('weakest')}" if handwriting.get("weakest") else "")
+    )
+    top_errors = overview.get("top_errors") or []
+    if top_errors:
+        lines.append("- 高频错因 Top3：")
+        for item in top_errors:
+            example = item.get("example") or {}
+            sample = f"（典型原句：{example.get('name', '')}「{example.get('original', '')}」）" if example else ""
+            lines.append(
+                f"  - {item['label']}：{item['count']} 人次（{round(item['ratio'] * 100)}%）{sample}"
+            )
+    else:
+        lines.append("- 高频错因 Top3：无")
+    plot = overview.get("plot") or {}
+    lines.append("- 情节真实性存疑：" + ("、".join(plot.get("doubtful") or []) or "无"))
+    lines.append("- 贴合主题偏离：" + ("、".join(plot.get("off_theme") or []) or "无"))
+    lines.append("- 叙述节奏需调整：" + ("、".join(plot.get("pacing") or []) or "无"))
+    focus = overview.get("focus") or []
+    lines.append(
+        "- 重点关注名单："
+        + ("；".join(f"{item['name']}（{item['reason']}）" for item in focus) or "无")
+    )
+    return lines
 
 
 def build_teacher_user_prompt(
@@ -721,6 +775,7 @@ def build_teacher_user_prompt(
     students: list[dict],
     stats: dict,
     summary_lines: list[str],
+    class_overview: dict | None = None,
 ) -> str:
     blocks = [
         "## 本次作文信息",
@@ -758,17 +813,21 @@ def build_teacher_user_prompt(
     blocks.append("- 衔接不当：" + ("、".join(cohesion) or "无"))
     low_hw = stats.get("low_handwriting") or []
     blocks.append(
-        "- 书写欠佳（平均分<5）："
+        "- 卷面欠佳（平均分低于 7.5）："
         + ("；".join(f"{item.get('name', '')}（{item.get('average', '')}/10）" for item in low_hw) or "无")
     )
+
+    overview_lines = _format_class_overview(class_overview)
+    if overview_lines:
+        blocks.extend(["", *overview_lines])
 
     blocks.extend(["", "## 每位学生的错误记录"])
     blocks.extend(summary_lines or ["（无可用记录）"])
     blocks.extend(
         [
             "",
-            "请按系统提示的两段式结构撰写老师学案：先写本次作文类型，再写学生常犯错误五个小节，"
-            "最后用 3-5 条要点总结高频错误与课堂讲评建议。",
+            "请按系统提示的四段式结构撰写老师学案：先写班级整体情况，再写本次作文类型，"
+            "然后写学生常犯错误五个小节，最后写课堂讲评建议（含 1 道当堂练习）。",
         ]
     )
     return "\n".join(blocks)
