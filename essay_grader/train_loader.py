@@ -15,7 +15,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+import tempfile
 from dataclasses import dataclass
+from datetime import datetime
 
 from .config import ESSAY_TYPE_DIRS, TRAIN_DIR
 
@@ -45,6 +47,21 @@ def get_essay_dir(essay_type: str) -> str:
     return os.path.join(TRAIN_DIR, sub_dir)
 
 
+def _decode_text(raw: bytes) -> str:
+    """解码 Issue.txt 字节：优先 UTF-8（自动去掉 BOM），其次 GB18030（旧版记事本 ANSI）。"""
+    for encoding in ("utf-8-sig", "gb18030"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_issue_file(path: str) -> str:
+    with open(path, "rb") as handle:
+        return _decode_text(handle.read())
+
+
 def load_issue_info(essay_type: str = "读后续写") -> IssueInfo:
     """解析 Issue.txt，返回题目与要求。"""
     essay_dir = get_essay_dir(essay_type)
@@ -53,8 +70,7 @@ def load_issue_info(essay_type: str = "读后续写") -> IssueInfo:
         logger.warning("Issue.txt 不存在: %s", issue_path)
         return IssueInfo()
     try:
-        with open(issue_path, "r", encoding="utf-8", errors="ignore") as handle:
-            text = handle.read()
+        text = _read_issue_file(issue_path)
     except OSError as exc:
         logger.warning("读取 Issue.txt 失败: %s", exc)
         return IssueInfo()
@@ -65,7 +81,8 @@ def load_issue_info(essay_type: str = "读后续写") -> IssueInfo:
     current_lines: list[str] = []
 
     for line in text.split("\n"):
-        match = re.match(r"^##\s+(.+)", line)
+        # 兼容「## 标题」与「##标题」（不带空格），但不要把「### 小标题」当成二级分段
+        match = re.match(r"^##(?!#)\s*(.+)", line)
         if match:
             if current_key:
                 sections[current_key] = "\n".join(current_lines).strip()
@@ -154,3 +171,55 @@ def load_train_requirements(essay_type: str = "读后续写") -> tuple[str, list
 def issue_file_path(essay_type: str) -> str:
     """Issue.txt 绝对路径（用于“打开 Issue.txt”）。"""
     return os.path.join(get_essay_dir(essay_type), "Issue.txt")
+
+
+def issue_updated_at(essay_type: str) -> str:
+    """Issue.txt 最近修改时间（YYYY-MM-DD HH:MM:SS）；文件不存在时返回空串。"""
+    path = issue_file_path(essay_type)
+    try:
+        return datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M:%S")
+    except OSError:
+        return ""
+
+
+def read_issue_text(essay_type: str) -> tuple[str, str]:
+    """读取 Issue.txt 原文，返回 ``(内容, 绝对路径)``；文件不存在时内容为空串。
+
+    读取时自动兼容 UTF-8（含 BOM）与 GB18030，返回文本已去掉 BOM。
+    """
+    path = issue_file_path(essay_type)
+    if not os.path.isfile(path):
+        return "", path
+    return _read_issue_file(path), path
+
+
+def save_issue_text(essay_type: str, content: str) -> dict:
+    """把内容原子写入对应作文类型的 Issue.txt，返回写入信息。
+
+    写入逻辑：
+    - 统一按 UTF-8（无 BOM）+ LF 换行保存，避免 Windows 记事本混入 CRLF 或 BOM；
+    - 先写同目录临时文件再 ``os.replace`` 原子替换，写入中途失败不会留下半截文件；
+    - 目录不存在时自动创建（例如 train/Applied_Writing 被误删）。
+    """
+    path = issue_file_path(essay_type)
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    text = str(content or "").replace("\r\n", "\n").replace("\r", "\n")
+    handle, temp_path = tempfile.mkstemp(prefix=".issue-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+        os.replace(temp_path, path)
+    except Exception:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise
+    stat = os.stat(path)
+    return {
+        "path": path,
+        "bytes": stat.st_size,
+        "chars": len(text),
+        "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+    }

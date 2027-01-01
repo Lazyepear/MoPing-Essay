@@ -32,7 +32,7 @@ _BOLD_NAME = _CJK_FONT_BOLD
 _FONT_LOCK = threading.Lock()
 
 # 页脚品牌行：所有导出的 PDF（批改报告 / 教师学案）共用
-CREDIT_LINE = "powered by HJX & Anthea (Minimax Rebuild)"
+CREDIT_LINE = "powered by Lazyepear (Minimax Rebuild)"
 
 
 class PDFError(RuntimeError):

@@ -3,10 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'">
   <title>墨评 Essay · 英语作文 AI 批改工作台</title>
-  <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" sizes="any">
-  <link rel="apple-touch-icon" href="{{ url_for('static', filename='apple-touch-icon.png') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
 <body>
@@ -36,7 +34,8 @@
         <a href="#teach">03 学案</a>
       </nav>
       <div class="topbar-actions">
-        <button type="button" id="open-issue" class="button quiet-button">打开 Issue.txt</button>
+        <button type="button" id="edit-issue" class="button quiet-button">编辑 Issue.txt</button>
+        <button type="button" id="open-issue" class="button quiet-button" title="用系统默认程序（如记事本）打开当前作文类型的 Issue.txt">用系统程序打开</button>
         <button type="button" id="open-output" class="button quiet-button">打开输出目录</button>
         <button type="button" id="health-status" class="health-status is-checking">
           <span class="health-dot" aria-hidden="true"></span>
@@ -405,7 +404,7 @@
             <div class="markdown-body" id="teacher-markdown"></div>
             <p class="handout-credit">
               <span class="handout-credit-mark" aria-hidden="true"></span>
-              powered by HJX &amp; Anthea<span class="handout-credit-sub">(Minimax Rebuild)</span>
+              powered by Lazyepear<span class="handout-credit-sub">(Minimax Rebuild)</span>
             </p>
           </div>
         </section>
@@ -420,8 +419,65 @@
         <span>本地运行，让教学反馈更有温度。</span>
       </div>
       <p>报告由后端结构化渲染，AI 返回的 HTML 一律不执行。模型输出仅供教师参考。</p>
+      <a class="update-banner" id="update-banner" href="#" target="_blank" rel="noreferrer" hidden>
+        <span class="update-dot" aria-hidden="true"></span>
+        <span id="update-banner-text">发现新版本</span>
+      </a>
     </div>
   </footer>
+
+  <dialog class="issue-dialog" id="issue-dialog" aria-labelledby="issue-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <p class="panel-kicker">Issue.txt</p>
+        <h2 id="issue-dialog-title">题目 Issue.txt 编辑</h2>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="button quiet-button" id="issue-open-system">用系统程序打开</button>
+        <button type="button" class="button quiet-button" id="close-issue-dialog">关闭</button>
+      </div>
+    </div>
+    <div class="issue-dialog-body">
+      <div class="issue-toolbar">
+        <div class="field">
+          <label for="issue-essay-type">作文类型 <span class="label-note">决定方式一写入的项目文件</span></label>
+          <select id="issue-essay-type"></select>
+        </div>
+        <p class="issue-target" id="issue-target"></p>
+      </div>
+
+      <div class="field">
+        <div class="label-row">
+          <label for="issue-editor">Issue.txt 内容</label>
+          <span class="word-count" id="issue-meta">0 字符 · 0 行</span>
+        </div>
+        <textarea id="issue-editor" class="issue-editor" rows="14" spellcheck="false" placeholder="在这里直接输入题目、写作要求、评分标准等内容，使用 ## 标题分段，例如：&#10;## 作文题目&#10;……&#10;## 写作要求&#10;……"></textarea>
+      </div>
+
+      <div class="issue-ways">
+        <div class="issue-way">
+          <strong>方式一 · 直接输入并保存到项目</strong>
+          <p>在编辑框直接输入或修改内容，点「保存到项目 Issue.txt」写入当前作文类型的 <code>train/…/Issue.txt</code>，保存后下一次批改立即生效。</p>
+          <div class="button-list">
+            <button type="button" class="button primary button-small" id="issue-save-server">保存到项目 Issue.txt</button>
+            <button type="button" class="button quiet-button button-small" id="issue-reload">重新读取项目文件</button>
+          </div>
+        </div>
+        <div class="issue-way">
+          <strong>方式二 · 选择并打开本地文件后写入</strong>
+          <p>点「选择并打开 issue.txt 文件」选中本机已有的 issue.txt 载入编辑框，修改后点「写入所选文件」直接写回该文件。</p>
+          <div class="button-list">
+            <button type="button" class="button secondary button-small" id="issue-pick-file">选择并打开 issue.txt 文件</button>
+            <button type="button" class="button secondary button-small" id="issue-write-file" disabled>写入所选文件</button>
+          </div>
+          <p class="issue-file-name" id="issue-file-name">尚未选择本地文件</p>
+          <input type="file" id="issue-file-input" accept=".txt,.md,text/plain" hidden>
+        </div>
+      </div>
+
+      <p class="issue-status" id="issue-status" role="status" aria-live="polite"></p>
+    </div>
+  </dialog>
 
   <dialog class="pdf-dialog" id="pdf-dialog">
     <div class="dialog-head">

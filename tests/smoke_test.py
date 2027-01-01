@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import zipfile
@@ -224,6 +225,14 @@ app = create_app()
 app.config.update(TESTING=True)
 client = app.test_client()
 
+# 测试产物写到临时目录，不污染真实的 res/ 输出目录
+from essay_grader import config as _config  # noqa: E402
+from essay_grader import pdf_gen as _pdf_gen  # noqa: E402
+
+_SMOKE_OUTPUT_DIR = tempfile.mkdtemp(prefix="essay-smoke-res-")
+_config.OUTPUT_DIR = _SMOKE_OUTPUT_DIR
+_pdf_gen.OUTPUT_DIR = _SMOKE_OUTPUT_DIR
+
 
 # ---------------------------------------------------------------- 基础接口
 r = client.get("/api/health")
@@ -266,6 +275,23 @@ check(
     and _skill_prompts.resolve_level("deepseek", "deepseek-v4-pro") == "full",
     _skill_prompts.resolve_level("mimo", "mimo-v2.6-pro"),
 )
+
+# 自动更新检查：版本比较纯逻辑 + /api/update 只读缓存（不访问网络）
+from essay_grader import updater as _updater  # noqa: E402
+
+check(
+    "updater version compare",
+    _updater.is_newer("1.1", "1.0.9")
+    and _updater.is_newer("v1.2.0", "1.1.0")
+    and not _updater.is_newer("1.1.0", "1.1.0")
+    and not _updater.is_newer("1.0.9", "1.1")
+    and not _updater.is_newer("", "1.1.0")
+    and _updater.is_newer("1.1.1-beta", "1.1.1-beta2") is False,
+    None,
+)
+r = client.get("/api/update")
+st = r.get_json()
+check("update endpoint", r.status_code == 200 and st.get("current") == _config.APP_VERSION and isinstance(st.get("has_update"), bool), st)
 
 
 def grade_payload(**overrides):
@@ -359,11 +385,10 @@ _ipdf = di.get("pdf_path")
 if _ipdf:
     from pypdf import PdfReader
 
-    _ipages = len(PdfReader(os.path.join(ROOT, "res", _ipdf)).pages)
+    _ipages = len(PdfReader(os.path.join(_SMOKE_OUTPUT_DIR, _ipdf)).pages)
     check("innovative pdf 2 pages", _ipages == 2, _ipages)
 
 # 超长内容：自动分级收紧排版、压缩文案后仍要守住双面两页
-from essay_grader import pdf_gen as _pdf_gen  # noqa: E402
 from pypdf import PdfReader  # noqa: E402
 
 _long = json.loads(json.dumps(FAKE_INNOVATIVE))
@@ -477,7 +502,7 @@ check("md sections", all(x in md for x in ["整体评价", "具体错误清单",
 check("md errors no table", "| 原文 | 修改 |" not in md, "error table still present")
 
 pdf_path = d.get("pdf_path")
-abs_pdf = os.path.join(ROOT, "res", pdf_path) if pdf_path else ""
+abs_pdf = os.path.join(_SMOKE_OUTPUT_DIR, pdf_path) if pdf_path else ""
 check("pdf created", bool(pdf_path) and os.path.exists(abs_pdf), pdf_path)
 
 
@@ -576,6 +601,63 @@ tmd = d5.get("teacher_markdown") or ""
 check("handout structure", "本次作文类型" in tmd and "学生常犯错误" in tmd and "典型错句" in tmd, tmd[:160])
 check("handout pdf", bool(d5.get("pdf_path")), d5.get("pdf_path"))
 
+# Issue.txt 修改后，教师学案缓存必须失效（不能继续返回旧题目/旧要求）
+from essay_grader import train_loader as _train_loader  # noqa: E402
+
+_issue_orig_train2 = _train_loader.TRAIN_DIR
+_issue_tmp2 = tempfile.mkdtemp(prefix="essay-handout-cache-")
+_train_loader.TRAIN_DIR = _issue_tmp2
+try:
+    _hbody = {
+        "students": [{"student_name": "张三", "essay_text": "He go to the pool.", "student_key": "handout-cache-k1"}],
+        "essay_type": "小作文", "rubric": "gaokao",
+        "provider": "deepseek", "model": "deepseek-v4-pro", "api_key": "sk-test",
+        "thinking_enabled": False, "save_pdf": False,
+    }
+    _h1 = client.post("/api/teacher-handout", json=_hbody).get_json()
+    _h2 = client.post("/api/teacher-handout", json=_hbody).get_json()
+    check("handout cache hit", _h1.get("cached") is False and _h2.get("cached") is True,
+          (_h1.get("cached"), _h2.get("cached")))
+    client.post("/api/issue", json={"essay_type": "小作文", "content": "## 作文题目\n\n新的题目\n"})
+    _h3 = client.post("/api/teacher-handout", json=_hbody).get_json()
+    check("handout cache invalidated after issue edit",
+          _h3.get("cached") is False and bool(_h3.get("teacher_markdown")), _h3.get("cached"))
+
+    # 大班：超过 60 人自动压缩每人摘要，120 人以内都能一次生成；超过 120 才拒绝
+    _many = [
+        {"student_name": f"学生{i}", "essay_text": f"Essay number {i}.", "student_key": f"bulk-{i}"}
+        for i in range(65)
+    ]
+    _h4 = client.post("/api/teacher-handout", json={**_hbody, "students": _many}).get_json()
+    check("handout supports 65 students", _h4.get("success") is True and _h4.get("student_count") == 65,
+          _h4.get("error"))
+    _too_many = [
+        {"student_name": f"学生{i}", "essay_text": f"Essay number {i}.", "student_key": f"bulk-{i}"}
+        for i in range(121)
+    ]
+    r = client.post("/api/teacher-handout", json={**_hbody, "students": _too_many})
+    check("handout rejects >120", r.status_code == 400 and "120" in (r.get_json().get("error") or ""),
+          r.get_json())
+finally:
+    _train_loader.TRAIN_DIR = _issue_orig_train2
+    shutil.rmtree(_issue_tmp2, ignore_errors=True)
+
+# 大班压缩摘要：完整版带错误解释，压缩版只留前几条错误、不带解释
+_compact_input = {
+    "student_name": "甲", "total_score": 20, "max_score": 25, "band": "第四档",
+    "handwriting_adjustment": -2, "teacher_note": "时态需巩固",
+    "errors": [{"type_label": "时态错误", "original": "He go", "corrected": "He goes",
+                "explanation": "第三人称单数需要加 s。"}],
+}
+_full_text = _teacher_module._summary_text_for(_compact_input, compact=False)
+_compact_text = _teacher_module._summary_text_for(_compact_input, compact=True)
+check(
+    "compact summary shorter",
+    "第三人称单数需要加 s。" in _full_text and "第三人称单数需要加 s。" not in _compact_text
+    and "He go" in _compact_text and "书写加减分：-2" in _compact_text,
+    _compact_text,
+)
+
 # ---------------------------------------------------------------- 报告下载与安全
 r = client.get("/api/reports/" + str(pdf_path).replace("/", "%2F"))
 check("report download", r.status_code == 200 and r.data[:4] == b"%PDF", (r.status_code, r.data[:4]))
@@ -642,6 +724,98 @@ check("open-issue cross-site blocked", r.status_code == 403, r.status_code)
 r = client.get("/api/open-issue?essay_type=读后续写", headers={"Host": "evil.example.com"})
 check("open-issue rebinding blocked", r.status_code == 403, r.status_code)
 
+# ---------------------------------------------------------------- Issue.txt 在线读写
+_issue_orig_train = _train_loader.TRAIN_DIR
+_issue_tmp = tempfile.mkdtemp(prefix="essay-issue-")
+_train_loader.TRAIN_DIR = _issue_tmp
+try:
+    r = client.get("/api/issue?essay_type=读后续写")
+    _d = r.get_json()
+    check("issue read missing", r.status_code == 200 and _d.get("ok") is True and _d.get("exists") is False, _d)
+
+    _sample = "## 作文题目\n\n测试题目：AI 时代是否还要学外语。\n\n## 写作要求\n\n词数 80 左右。\n"
+    r = client.post("/api/issue", json={"essay_type": "读后续写", "content": _sample})
+    _d = r.get_json()
+    check("issue save ok", r.status_code == 200 and _d.get("ok") is True and _d.get("chars") == len(_sample), _d)
+    _saved = os.path.join(_issue_tmp, "Continuous_Writing", "Issue.txt")
+    check(
+        "issue saved on disk",
+        os.path.isfile(_saved) and open(_saved, "rb").read() == _sample.encode("utf-8"),
+        _saved,
+    )
+    r = client.get("/api/issue?essay_type=读后续写")
+    _d = r.get_json()
+    check("issue read back", r.status_code == 200 and _d.get("content") == _sample, _d.get("content"))
+    _info = _train_loader.load_issue_info("读后续写")
+    check(
+        "issue parsed after save",
+        _info.prompt_text == "测试题目：AI 时代是否还要学外语。" and "80" in _info.requirements,
+        (_info.prompt_text, _info.requirements),
+    )
+    # CRLF 会被规范为 LF，保证写入文件与编辑框内容一致
+    r = client.post("/api/issue", json={"essay_type": "小作文", "content": "## 作文题目\r\n\r\nA\r\n"})
+    _d = r.get_json()
+    _applied = os.path.join(_issue_tmp, "Applied_Writing", "Issue.txt")
+    check(
+        "issue save creates dir + normalizes newline",
+        r.status_code == 200 and _d.get("ok") is True and os.path.isfile(_applied)
+        and open(_applied, "rb").read() == b"## \xe4\xbd\x9c\xe6\x96\x87\xe9\xa2\x98\xe7\x9b\xae\n\nA\n",
+        (r.status_code, _d),
+    )
+
+    # UTF-8 BOM / GBK 编码的 Issue.txt 也要能正确读出并解析（Windows 记事本可能存成这两种）
+    with open(_applied, "wb") as _fh:
+        _fh.write(b"\xef\xbb\xbf" + "## 作文题目\n\nBOM 题目\n\n## 写作要求\n\n词数 70 左右\n".encode("utf-8"))
+    _d = client.get("/api/issue?essay_type=小作文").get_json()
+    _bom_info = _train_loader.load_issue_info("小作文")
+    check(
+        "issue BOM handled",
+        _d.get("content", "").startswith("## 作文题目")
+        and _bom_info.prompt_text == "BOM 题目" and "70" in _bom_info.requirements,
+        (_d.get("content", "")[:12], _bom_info.prompt_text, _bom_info.requirements),
+    )
+    with open(_applied, "wb") as _fh:
+        _fh.write("## 作文题目\n\nGBK 题目\n".encode("gbk"))
+    _d = client.get("/api/issue?essay_type=小作文").get_json()
+    _gbk_info = _train_loader.load_issue_info("小作文")
+    check(
+        "issue GBK handled",
+        "GBK 题目" in _d.get("content", "") and _gbk_info.prompt_text == "GBK 题目",
+        (_d.get("content", "")[:20], _gbk_info.prompt_text),
+    )
+
+    # 「##标题」不带空格也能识别分段，但「### 小标题」不能被当成二级分段
+    with open(_applied, "wb") as _fh:
+        _fh.write(
+            "##作文题目\n\n无空格标题题目\n\n##写作要求\n\n词数 90 左右\n\n### 补充说明\n\n小标题仍归入写作要求\n".encode("utf-8")
+        )
+    _info = _train_loader.load_issue_info("小作文")
+    check(
+        "issue heading without space",
+        _info.prompt_text == "无空格标题题目" and "90" in _info.requirements and "补充说明" in _info.requirements,
+        (_info.prompt_text, _info.requirements),
+    )
+
+    r = client.get("/api/issue?essay_type=不存在")
+    check("issue read invalid type", r.status_code == 400, r.status_code)
+    r = client.post("/api/issue", json={"essay_type": "不存在", "content": "x"})
+    check("issue save invalid type", r.status_code == 400, r.status_code)
+    r = client.post("/api/issue", json={"essay_type": "读后续写", "content": 123})
+    check("issue save non-string", r.status_code == 400, r.status_code)
+    r = client.post("/api/issue", json={"essay_type": "读后续写", "content": "x" * 200001})
+    check("issue save too long", r.status_code == 400, r.status_code)
+    r = client.post("/api/issue", json={"essay_type": "读后续写", "content": "x"},
+                    headers={"Sec-Fetch-Site": "cross-site"})
+    check("issue save cross-site blocked", r.status_code == 403, r.status_code)
+    r = client.post("/api/issue", json={"essay_type": "读后续写", "content": "x"},
+                    headers={"Origin": "https://evil.example.com"})
+    check("issue save foreign origin blocked", r.status_code == 403, r.status_code)
+    r = client.get("/api/issue?essay_type=读后续写", headers={"Host": "evil.example.com"})
+    check("issue read rebinding blocked", r.status_code == 403, r.status_code)
+finally:
+    _train_loader.TRAIN_DIR = _issue_orig_train
+    shutil.rmtree(_issue_tmp, ignore_errors=True)
+
 # 超长文本直接拒绝，避免提示词被撑爆
 r = client.post("/api/grade", json=grade_payload(essay="a " * 20000))
 check("essay too long", r.status_code == 400 and "过长" in (r.get_json().get("error") or ""), r.get_json())
@@ -702,6 +876,8 @@ _proc = subprocess.run(
     capture_output=True, text=True, encoding="utf-8", errors="replace",
 )
 check("pdf font register once", _proc.returncode == 0, (_proc.stdout or "") + (_proc.stderr or ""))
+
+shutil.rmtree(_SMOKE_OUTPUT_DIR, ignore_errors=True)
 
 print()
 print(f"RESULT: {PASSED} passed, {FAILED} failed")

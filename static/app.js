@@ -71,7 +71,16 @@
     idCounter: 0,
     queueFilter: 'all',
     resultFilter: 'all',
-    resultSearch: ''
+    resultSearch: '',
+    // Issue.txt 编辑：baseline 记录最近一次载入/保存的内容，用来判断是否有未保存修改
+    issue: {
+      essayType: '',
+      serverRelPath: '',
+      baseline: '',
+      fileName: '',
+      fileHandle: null,
+      busy: false
+    }
   };
   state.modelByProvider = { ...(state.saved.models || {}) };
   state.baseUrlByProvider = { ...(state.saved.base_urls || {}) };
@@ -1760,12 +1769,28 @@
   }
 
   function splitTableRow(line) {
-    return line
-      .trim()
-      .replace(/^\|/, '')
-      .replace(/\|$/, '')
-      .split('|')
-      .map((cell) => cell.trim());
+    let body = line.trim();
+    if (body.startsWith('|')) body = body.slice(1);
+    // 末尾的 | 是列分隔符；\| 是单元格里转义出来的竖线，不能当分隔符切
+    if (body.endsWith('|') && !body.endsWith('\\|')) body = body.slice(0, -1);
+    const cells = [];
+    let current = '';
+    for (let i = 0; i < body.length; i += 1) {
+      const ch = body[i];
+      if (ch === '\\' && body[i + 1] === '|') {
+        current += '|';
+        i += 1;
+        continue;
+      }
+      if (ch === '|') {
+        cells.push(current.trim());
+        current = '';
+        continue;
+      }
+      current += ch;
+    }
+    cells.push(current.trim());
+    return cells;
   }
 
   function isTableSeparator(line) {
@@ -2340,6 +2365,11 @@
       toast(validationError, 'warning');
       return;
     }
+    const maxStudents = Number(state.config && state.config.max_handout_students) || 120;
+    if (state.items.length > maxStudents) {
+      toast(`当前队列有 ${state.items.length} 份作文，一次最多生成 ${maxStudents} 份学案；请先减少队列再生成（可分两次批改）。`, 'warning', 7000);
+      return;
+    }
     state.handout.loading = true;
     state.handout.error = '';
     state.handout.data = null;
@@ -2440,14 +2470,14 @@
     $('pdf-frame').removeAttribute('src');
   }
 
-  async function openLocalResource(kind) {
-    const button = $(kind === 'issue' ? 'open-issue' : 'open-output');
-    const essayType = $('essay-type').value;
+  async function openLocalResource(kind, options = {}) {
+    const button = options.button || $(kind === 'issue' ? 'open-issue' : 'open-output');
+    const essayType = options.essayType || $('essay-type').value;
     if (!essayType) {
       toast('作文类型尚未加载，请先连接服务。', 'warning');
       return;
     }
-    button.disabled = true;
+    if (button) button.disabled = true;
     try {
       const data = await requestJson(`/api/open-${kind}?essay_type=${encodeURIComponent(essayType)}`);
       if (!data || data.ok !== true) throw new ApiError(asText(data && data.error, '系统未能打开目标位置。'));
@@ -2455,7 +2485,277 @@
     } catch (error) {
       toast(friendlyError(error), 'error', 6500);
     } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Issue.txt 编辑
+  //   方式一：在弹窗编辑框直接输入内容 →「保存到项目 Issue.txt」→ POST /api/issue
+  //           由后端原子写入 train/<作文类型>/Issue.txt（UTF-8、LF），持久化到项目文件。
+  //   方式二：在弹窗点「选择并打开 issue.txt 文件」→ 读取本地文件到编辑框
+  //           →「写入所选文件」通过文件句柄（File System Access API）写回该文件；
+  //           浏览器不支持直接写回时退化为下载同名 issue.txt 副本。
+  // -------------------------------------------------------------------------
+
+  function issueEditorValue() {
+    return $('issue-editor').value;
+  }
+
+  function isIssueDirty() {
+    return issueEditorValue() !== state.issue.baseline;
+  }
+
+  function setIssueStatus(message, type = 'info') {
+    const node = $('issue-status');
+    if (!node) return;
+    node.textContent = message || '';
+    node.className = `issue-status${type ? ` is-${type}` : ''}`;
+  }
+
+  function updateIssueMeta() {
+    const text = issueEditorValue();
+    const lines = text ? text.split('\n').length : 0;
+    $('issue-meta').textContent = `${text.length} 字符 · ${lines} 行`;
+  }
+
+  function updateIssueTarget() {
+    const target = $('issue-target');
+    if (!target) return;
+    const rel = state.issue.serverRelPath;
+    target.textContent = rel ? `方式一保存目标：${rel}` : '方式一保存目标：正在读取…';
+  }
+
+  function updateIssueFileState() {
+    const name = state.issue.fileName;
+    const canWriteBack = Boolean(state.issue.fileHandle);
+    const writeBtn = $('issue-write-file');
+    writeBtn.disabled = !name;
+    writeBtn.textContent = name && !canWriteBack ? '另存为 issue.txt（下载）' : '写入所选文件';
+    writeBtn.title = canWriteBack
+      ? '直接写回所选的本地 issue.txt 文件'
+      : (name ? '当前浏览器不支持直接写回原文件，将下载一份 issue.txt 副本' : '请先选择并打开 issue.txt 文件');
+    $('issue-file-name').textContent = name
+      ? `当前本地文件：${name}${canWriteBack ? ' · 可直接写回' : ' · 只读打开，可下载副本'}`
+      : '尚未选择本地文件';
+  }
+
+  function resetLocalIssueFile() {
+    state.issue.fileHandle = null;
+    state.issue.fileName = '';
+    updateIssueFileState();
+  }
+
+  function populateIssueEssayTypes() {
+    const select = $('issue-essay-type');
+    const types = state.config && Array.isArray(state.config.essay_types) ? state.config.essay_types : [];
+    select.replaceChildren();
+    types.forEach((type) => {
+      const option = el('option', '', type.name || type.id);
+      option.value = type.id;
+      select.append(option);
+    });
+    select.disabled = !types.length;
+  }
+
+  async function loadIssueFromServer({ notify = false } = {}) {
+    const essayType = $('issue-essay-type').value;
+    if (!essayType) {
+      setIssueStatus('作文类型尚未加载，请先连接本地服务。', 'warning');
+      return;
+    }
+    setIssueStatus('正在读取项目 Issue.txt…', 'info');
+    try {
+      const data = await requestJson(`/api/issue?essay_type=${encodeURIComponent(essayType)}`);
+      if (!data || data.ok !== true) throw new ApiError(asText(data && data.error, '读取 Issue.txt 失败。'));
+      state.issue.essayType = asText(data.essay_type, essayType);
+      state.issue.serverRelPath = asText(data.rel_path) || asText(data.path);
+      const content = asText(data.content).replace(/\r\n?/g, '\n');
+      $('issue-editor').value = content;
+      state.issue.baseline = content;
+      updateIssueMeta();
+      updateIssueTarget();
+      if (data.exists === false) {
+        setIssueStatus('项目里还没有该作文类型的 Issue.txt，输入内容后点「保存到项目 Issue.txt」即可创建。', 'warning');
+      } else {
+        setIssueStatus(`已载入项目 Issue.txt（${content.length} 字符${data.updated_at ? `，最后修改 ${data.updated_at}` : ''}）。`, 'info');
+      }
+      if (notify) toast('已重新读取项目 Issue.txt。', 'success');
+    } catch (error) {
+      setIssueStatus(friendlyError(error), 'error');
+      if (notify) toast(friendlyError(error), 'error', 6500);
+    }
+  }
+
+  async function openIssueDialog() {
+    if (!state.config) await loadConfig(false);
+    populateIssueEssayTypes();
+    const select = $('issue-essay-type');
+    const preferred = $('essay-type').value;
+    if (preferred && Array.from(select.options).some((option) => option.value === preferred)) {
+      select.value = preferred;
+    }
+    resetLocalIssueFile();
+    $('issue-file-input').value = '';
+    state.issue.baseline = '';
+    state.issue.essayType = select.value || '';
+    $('issue-editor').value = '';
+    updateIssueMeta();
+    updateIssueTarget();
+    const dialog = $('issue-dialog');
+    if (typeof dialog.showModal === 'function') {
+      if (!dialog.open) dialog.showModal();
+    } else {
+      dialog.setAttribute('open', '');
+    }
+    await loadIssueFromServer();
+    $('issue-editor').focus();
+  }
+
+  function closeIssueDialog() {
+    if (isIssueDirty() && !window.confirm('编辑框里有尚未保存的修改，确定关闭吗？')) return;
+    const dialog = $('issue-dialog');
+    if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+    else dialog.removeAttribute('open');
+  }
+
+  async function saveIssueToServer() {
+    if (state.issue.busy) return;
+    const essayType = $('issue-essay-type').value;
+    if (!essayType) {
+      toast('作文类型尚未加载，请先连接本地服务。', 'warning');
+      return;
+    }
+    const content = issueEditorValue();
+    if (!content.trim() && !window.confirm('内容为空，保存后批改将不使用题目材料，确定保存吗？')) return;
+    const button = $('issue-save-server');
+    state.issue.busy = true;
+    button.disabled = true;
+    try {
+      const data = await requestJson('/api/issue', {
+        method: 'POST',
+        body: JSON.stringify({ essay_type: essayType, content })
+      });
+      if (!data || data.ok !== true) throw new ApiError(asText(data && data.error, '保存 Issue.txt 失败。'));
+      state.issue.essayType = asText(data.essay_type, essayType);
+      state.issue.serverRelPath = asText(data.rel_path) || asText(data.path);
+      state.issue.baseline = content;
+      updateIssueTarget();
+      setIssueStatus(`已保存到 ${state.issue.serverRelPath}（${asText(data.chars, String(content.length))} 字符，${asText(data.updated_at, '')}），下一次批改立即生效。`, 'success');
+      toast('项目 Issue.txt 已保存。', 'success');
+    } catch (error) {
+      setIssueStatus(friendlyError(error), 'error');
+      toast(friendlyError(error), 'error', 6500);
+    } finally {
+      state.issue.busy = false;
       button.disabled = false;
+    }
+  }
+
+  async function pickIssueFile() {
+    if (typeof window.showOpenFilePicker === 'function') {
+      let handle = null;
+      try {
+        [handle] = await window.showOpenFilePicker({
+          multiple: false,
+          mode: 'readwrite',
+          excludeAcceptAllOption: true,
+          types: [{ description: 'Issue.txt', accept: { 'text/plain': ['.txt', '.md'] } }]
+        });
+      } catch (error) {
+        if (error && error.name === 'AbortError') return; // 用户取消选择
+        handle = null; // 其它异常（浏览器策略限制等）退回 input[type=file]
+      }
+      if (handle) {
+        try {
+          const file = await handle.getFile();
+          const text = (await file.text()).replace(/\r\n?/g, '\n');
+          state.issue.fileHandle = handle;
+          state.issue.fileName = file.name || 'Issue.txt';
+          $('issue-editor').value = text;
+          state.issue.baseline = text;
+          updateIssueMeta();
+          updateIssueFileState();
+          setIssueStatus(`已打开本地文件「${state.issue.fileName}」（${text.length} 字符），修改后点「写入所选文件」写回原文件。`, 'info');
+        } catch (error) {
+          setIssueStatus(`读取所选文件失败：${friendlyError(error)}`, 'error');
+          toast(`读取所选文件失败：${friendlyError(error)}`, 'error', 6500);
+        }
+        return;
+      }
+    }
+    $('issue-file-input').click();
+  }
+
+  async function onIssueFilePicked() {
+    const input = $('issue-file-input');
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      const text = (await file.text()).replace(/\r\n?/g, '\n');
+      state.issue.fileHandle = null;
+      state.issue.fileName = file.name || 'Issue.txt';
+      $('issue-editor').value = text;
+      state.issue.baseline = text;
+      updateIssueMeta();
+      updateIssueFileState();
+      setIssueStatus(`已打开本地文件「${state.issue.fileName}」（${text.length} 字符）；当前浏览器不支持直接写回原文件，可点「另存为 issue.txt（下载）」或改用「保存到项目 Issue.txt」。`, 'warning');
+    } catch (error) {
+      setIssueStatus(`读取所选文件失败：${friendlyError(error)}`, 'error');
+    }
+  }
+
+  async function writeIssueFile() {
+    if (state.issue.busy) return;
+    const content = issueEditorValue();
+    const handle = state.issue.fileHandle;
+    if (!handle) {
+      if (!state.issue.fileName) {
+        toast('请先选择并打开 issue.txt 文件。', 'warning');
+        return;
+      }
+      // 回退方案：浏览器不支持文件写回时，下载一份同名副本供覆盖原文件
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = state.issue.fileName || 'Issue.txt';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      state.issue.baseline = content;
+      setIssueStatus(`已生成「${link.download}」下载，请用它覆盖原文件完成写入。`, 'info');
+      return;
+    }
+    const button = $('issue-write-file');
+    state.issue.busy = true;
+    button.disabled = true;
+    try {
+      if (typeof handle.queryPermission === 'function') {
+        let permission = await handle.queryPermission({ mode: 'readwrite' });
+        if (permission !== 'granted' && typeof handle.requestPermission === 'function') {
+          permission = await handle.requestPermission({ mode: 'readwrite' });
+        }
+        if (permission !== 'granted') throw new ApiError('没有写入该文件的权限，请重新选择文件并在弹窗中允许写入。');
+      }
+      const writable = await handle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      // 读回校验：确认内容已经真正写入磁盘
+      const verifyFile = await handle.getFile();
+      const verifyText = await verifyFile.text();
+      if (verifyText !== content) throw new ApiError('写入后读回的内容与编辑框不一致，请重试。');
+      state.issue.baseline = content;
+      setIssueStatus(`已写入「${state.issue.fileName}」（${content.length} 字符），内容已持久化到所选文件。`, 'success');
+      toast(`已写入 ${state.issue.fileName}。`, 'success');
+    } catch (error) {
+      setIssueStatus(friendlyError(error), 'error');
+      toast(friendlyError(error), 'error', 6500);
+    } finally {
+      state.issue.busy = false;
+      button.disabled = !state.issue.fileName;
     }
   }
 
@@ -2587,8 +2887,38 @@
       state.resultSearch = event.target.value || '';
       renderResults();
     });
+    $('edit-issue').addEventListener('click', openIssueDialog);
     $('open-issue').addEventListener('click', () => openLocalResource('issue'));
     $('open-output').addEventListener('click', () => openLocalResource('output'));
+    $('close-issue-dialog').addEventListener('click', closeIssueDialog);
+    $('issue-open-system').addEventListener('click', () => openLocalResource('issue', {
+      button: $('issue-open-system'),
+      essayType: $('issue-essay-type').value || $('essay-type').value
+    }));
+    $('issue-essay-type').addEventListener('change', async () => {
+      if (isIssueDirty() && !window.confirm('编辑框里有未保存的修改，切换作文类型会丢弃这些修改，继续吗？')) {
+        $('issue-essay-type').value = state.issue.essayType || $('essay-type').value;
+        return;
+      }
+      resetLocalIssueFile();
+      await loadIssueFromServer();
+    });
+    $('issue-editor').addEventListener('input', updateIssueMeta);
+    $('issue-save-server').addEventListener('click', saveIssueToServer);
+    $('issue-reload').addEventListener('click', async () => {
+      if (isIssueDirty() && !window.confirm('编辑框里有未保存的修改，重新读取会丢弃这些修改，继续吗？')) return;
+      resetLocalIssueFile();
+      await loadIssueFromServer({ notify: true });
+    });
+    $('issue-pick-file').addEventListener('click', pickIssueFile);
+    $('issue-write-file').addEventListener('click', writeIssueFile);
+    $('issue-file-input').addEventListener('change', onIssueFilePicked);
+    $('issue-dialog').addEventListener('cancel', (event) => {
+      if (isIssueDirty() && !window.confirm('编辑框里有尚未保存的修改，确定关闭吗？')) event.preventDefault();
+    });
+    $('issue-dialog').addEventListener('click', (event) => {
+      if (event.target === $('issue-dialog')) closeIssueDialog();
+    });
     $('close-pdf-dialog').addEventListener('click', closePdf);
     $('pdf-dialog').addEventListener('cancel', () => $('pdf-frame').removeAttribute('src'));
     $('pdf-dialog').addEventListener('click', (event) => {
@@ -2624,6 +2954,24 @@
     renderAll();
     checkHealth(false);
     loadConfig(false);
+    refreshUpdateBanner();
+  }
+
+  // 自动更新检查：读取后端缓存的 GitHub 最新 Release 状态，有新版本时在页脚亮出下载入口。
+  // 后端启动时已做首次检查（30 分钟缓存），这里只读 /api/update，网络失败静默不提示。
+  async function refreshUpdateBanner() {
+    const banner = $('update-banner');
+    if (!banner) return;
+    try {
+      const data = await requestJson('/api/update');
+      if (!data || !data.ok || !data.has_update || !data.latest) return;
+      const text = $('update-banner-text');
+      if (text) text.textContent = `发现新版本 v${data.latest}（当前 v${data.current}），点击下载`;
+      banner.href = asText(data.release_url) || 'https://github.com/Lazyepear/MoPing-Essay/releases';
+      banner.hidden = false;
+    } catch (error) {
+      /* 更新检查失败不影响使用 */
+    }
   }
 
   init();

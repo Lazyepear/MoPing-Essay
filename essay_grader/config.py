@@ -9,7 +9,7 @@ import os
 import sys
 
 APP_NAME = "墨评 Essay"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # ---------------------------------------------------------------------------
 # 路径
@@ -213,8 +213,10 @@ ESSAY_TYPES = [
     {"id": "小作文", "name": "小作文"},
 ]
 
-# 教师学案最多一次处理的学生数（避免提示词过长）
-MAX_HANDOUT_STUDENTS = 60
+# 教师学案一次最多处理的学生数（避免提示词过长）；超过 COMPACT_HANDOUT_ABOVE 后
+# 每名学生的摘要自动压缩成「分数 + 书写 + 前几条错误 + 一句备注」，大班也能一次生成。
+MAX_HANDOUT_STUDENTS = 120
+COMPACT_HANDOUT_ABOVE = 60
 
 # 内存缓存上限
 TEACHER_CACHE_LIMIT = 50

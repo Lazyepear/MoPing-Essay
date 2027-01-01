@@ -186,7 +186,9 @@ def _call_grading_ai(
             system_prompt=system_prompt,
             messages=repair_messages,
             base_url=base_url,
-            thinking_enabled=thinking_enabled,
+            # 修复轮只做「把已有内容重排成合法 JSON」，不需要思考；若首轮已因截断失败，
+            # 再开思考只会把输出预算再耗一遍
+            thinking_enabled=False,
             max_tokens=25000,
             temperature=0.1,
             json_mode=True,

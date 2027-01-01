@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlparse
 
 from flask import Blueprint, jsonify, render_template, request, send_file
 
-from . import config, grading, teacher, train_loader
+from . import config, grading, teacher, train_loader, updater
 from .rubrics import public_rubrics
 
 logger = logging.getLogger(__name__)
@@ -26,8 +26,10 @@ _MAX_FILES_IN_ZIP = 200
 _MAX_ESSAY_CHARS = 20000
 _MAX_EXTRA_PROMPT_CHARS = 2000
 _MAX_NAME_CHARS = 60
+# Issue.txt 在线编辑的内容上限（远大于正常题目篇幅，防止误粘贴超大文件）
+_MAX_ISSUE_CHARS = 200000
 
-# 「打开本地文件/目录」这类带副作用的接口只接受本机访问
+# 「打开本地文件/目录」「读写 Issue.txt」这类带副作用的接口只接受本机访问
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -43,11 +45,7 @@ def index():
 
 @bp.get("/favicon.ico")
 def favicon():
-    return send_file(
-        os.path.join(config.ROOT_DIR, "static", "favicon.ico"),
-        mimetype="image/x-icon",
-        max_age=86400,
-    )
+    return ("", 204)
 
 
 @bp.get("/api/health")
@@ -66,7 +64,15 @@ def get_config():
         providers=config.PROVIDERS,
         essay_types=config.ESSAY_TYPES,
         rubrics=public_rubrics(),
+        max_handout_students=config.MAX_HANDOUT_STUDENTS,
+        app_version=config.APP_VERSION,
     )
+
+
+@bp.get("/api/update")
+def update_state():
+    """返回自动更新检查结果（启动时的后台检查已缓存，这里只读缓存不重复请求）。"""
+    return jsonify(updater.public_state())
 
 
 # ---------------------------------------------------------------------------
@@ -305,8 +311,8 @@ def _open_path(path: str) -> None:
 def _is_local_request() -> bool:
     """判断请求是否来自本机页面。
 
-    ``/api/open-issue`` 与 ``/api/open-output`` 是 GET 且会在本机打开文件/目录，
-    任何网页都能用 ``<img>`` 触发。这里拦掉两类来源：
+    ``/api/open-issue``、``/api/open-output``、``/api/issue`` 会在本机打开文件/目录或读写
+    ``train`` 下的 Issue.txt，任何网页都能用 ``<img>`` 或表单跨站触发。这里拦掉两类来源：
     - 跨站请求（浏览器会带 ``Sec-Fetch-Site: cross-site`` 或外站 ``Origin``）；
     - DNS 重绑定（``Host`` 变成外部域名，却解析到 127.0.0.1）。
     不带这些头的本机脚本（curl、测试客户端）保持原有行为。
@@ -324,6 +330,74 @@ def _is_local_request() -> bool:
     else:
         host = host.split(":", 1)[0]
     return not host or host.lower() in _LOCAL_HOSTS
+
+
+def _display_path(path: str) -> str:
+    """项目内路径转成前端展示用的相对路径（统一用 /）。"""
+    try:
+        relative = os.path.relpath(path, config.ROOT_DIR)
+    except ValueError:
+        return path.replace("\\", "/")
+    return relative.replace("\\", "/")
+
+
+@bp.get("/api/issue")
+def get_issue():
+    """读取当前作文类型对应的 Issue.txt 原文，供前端编辑框载入。"""
+    if not _is_local_request():
+        return jsonify(ok=False, error="仅允许从本机页面读取 Issue.txt"), 403
+    essay_type = request.args.get("essay_type", "")
+    try:
+        normalized = config.normalize_essay_type(essay_type)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    path = train_loader.issue_file_path(normalized)
+    exists = os.path.isfile(path)
+    try:
+        content, _ = train_loader.read_issue_text(normalized)
+    except OSError as exc:
+        logger.warning("读取 Issue.txt 失败：%s", exc)
+        return jsonify(ok=False, error=f"读取 Issue.txt 失败：{exc}", path=path), 500
+    return jsonify(
+        ok=True,
+        essay_type=normalized,
+        path=path,
+        rel_path=_display_path(path),
+        exists=exists,
+        content=content,
+        chars=len(content),
+        updated_at=train_loader.issue_updated_at(normalized),
+    )
+
+
+@bp.post("/api/issue")
+def save_issue():
+    """把前端编辑的内容持久化写入 train/<作文类型>/Issue.txt（原子替换）。"""
+    if not _is_local_request():
+        return jsonify(ok=False, error="仅允许从本机页面保存 Issue.txt"), 403
+    try:
+        data = _payload()
+        normalized = config.normalize_essay_type(str(data.get("essay_type") or ""))
+        content = data.get("content")
+        if not isinstance(content, str):
+            raise ValueError("content 必须是字符串")
+        if len(content) > _MAX_ISSUE_CHARS:
+            raise ValueError(
+                f"Issue.txt 内容过长（最多 {_MAX_ISSUE_CHARS} 个字符，当前 {len(content)} 个）"
+            )
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    try:
+        info = train_loader.save_issue_text(normalized, content)
+    except OSError as exc:
+        logger.warning("写入 Issue.txt 失败：%s", exc)
+        return jsonify(ok=False, error=f"写入 Issue.txt 失败：{exc}"), 500
+    return jsonify(
+        ok=True,
+        essay_type=normalized,
+        rel_path=_display_path(info["path"]),
+        **info,
+    )
 
 
 @bp.get("/api/open-issue")

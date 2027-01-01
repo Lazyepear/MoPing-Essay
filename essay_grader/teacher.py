@@ -10,7 +10,7 @@ import time
 from collections import Counter, OrderedDict
 
 from . import ai_client, grading, pdf_gen, prompts, train_loader, report as report_module, rubrics
-from .config import (HANDWRITING_KEYS, HANDWRITING_LABELS,
+from .config import (COMPACT_HANDOUT_ABOVE, HANDWRITING_KEYS, HANDWRITING_LABELS,
                      HANDWRITING_PENALTY_THRESHOLD, MAX_HANDOUT_STUDENTS,
                      TEACHER_CACHE_LIMIT)
 from .text_utils import count_words, truncate
@@ -51,10 +51,19 @@ def _cache_key(
     provider: str,
     model: str,
     thinking_enabled: bool = True,
+    issue_digest: str = "",
+    student_names: list[str] | None = None,
 ) -> str:
-    # 带上服务商与模型：换模型重新生成时不能命中旧模型的学案（学案里会写明批改模型）
+    # 带上服务商与模型：换模型重新生成时不能命中旧模型的学案（学案里会写明批改模型）；
+    # 带上 Issue.txt 摘要与学生姓名：改了题目或改了姓名后重新生成，不能拿旧学案糊弄。
     raw = "|".join(
-        [essay_type, rubric, provider, model, "think" if thinking_enabled else "nothink", *student_keys]
+        [
+            essay_type, rubric, provider, model,
+            "think" if thinking_enabled else "nothink",
+            str(issue_digest or ""),
+            "~".join(student_names or []),
+            *student_keys,
+        ]
     )
     return hashlib.md5(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -180,6 +189,39 @@ def _fallback_summary(
         "errors": errors[:20],
         "teacher_note": str(raw.get("teacher_note") or ""),
     }
+
+
+def _summary_text_for(summary: dict, compact: bool = False) -> str:
+    """学案提示词里的单个学生记录。
+
+    大班（超过 ``COMPACT_HANDOUT_ABOVE`` 人）时压缩为「分数 + 书写 + 前 4 条错误 + 一句备注」，
+    避免几十份带解释的错误清单把提示词撑爆；小班保持完整记录。
+    """
+    if not compact:
+        return report_module.summary_to_text(summary)
+    lines = [
+        f"### {summary.get('student_name') or '学生'}",
+        f"- 得分：{summary.get('total_score')}/{summary.get('max_score')}（{summary.get('band')}）",
+    ]
+    adjustment = summary.get("handwriting_adjustment")
+    if adjustment:
+        lines.append(f"- 书写加减分：{adjustment:+d}")
+    errors = summary.get("errors") or []
+    if errors:
+        pieces = []
+        for error in errors[:4]:
+            label = error.get("type_label") or error.get("type") or "其他"
+            original = truncate((error.get("original") or "").strip(), 60)
+            corrected = truncate((error.get("corrected") or "").strip(), 60)
+            piece = f"[{label}] {original}"
+            if corrected:
+                piece += f" → {corrected}"
+            pieces.append(piece)
+        lines.append("- 错误记录：" + "；".join(pieces))
+    note = str(summary.get("teacher_note") or "").strip()
+    if note:
+        lines.append(f"- 教师备注：{truncate(note, 60)}")
+    return "\n".join(lines)
 
 
 def _build_stats(summaries: list[dict]) -> dict:
@@ -404,10 +446,19 @@ def generate_handout(
     if not students:
         raise HandoutError("没有可用于生成学案的作文，请先完成批改")
     if len(students) > MAX_HANDOUT_STUDENTS:
-        raise HandoutError(f"一次最多生成 {MAX_HANDOUT_STUDENTS} 份作文的学案，请分批处理")
+        raise HandoutError(
+            f"一次最多生成 {MAX_HANDOUT_STUDENTS} 份作文的学案（当前 {len(students)} 份），请分批处理"
+        )
 
     keys = [_student_identity(student) for student in students]
-    cache_key = _cache_key(essay_type, rubric, keys, provider, model, thinking_enabled)
+    names = [str(student.get("student_name") or "").strip() for student in students]
+    # Issue.txt 参与缓存键：题目内容变了，学案里引用的题目/写作要求也必须跟着更新
+    issue_raw, _ = train_loader.read_issue_text(essay_type)
+    issue_digest = hashlib.md5(issue_raw.encode("utf-8")).hexdigest()[:12] if issue_raw else ""
+    cache_key = _cache_key(
+        essay_type, rubric, keys, provider, model, thinking_enabled,
+        issue_digest=issue_digest, student_names=names,
+    )
     cached = _cache_get(cache_key)
     if cached:
         result = dict(cached)
@@ -429,6 +480,7 @@ def generate_handout(
         return (15, int(max(30.0, min(float(cap), remaining()))))
 
     reused = 0
+    compact_summaries = len(students) > COMPACT_HANDOUT_ABOVE
     summary_lines: list[str] = []
     summaries: list[dict] = []
     for index, student in enumerate(students, start=1):
@@ -481,7 +533,7 @@ def generate_handout(
                 "teacher_note": note,
             }
         summaries.append(summary)
-        summary_lines.append(report_module.summary_to_text(summary))
+        summary_lines.append(_summary_text_for(summary, compact=compact_summaries))
 
     stats = _build_stats(summaries)
     overview = _build_class_overview(summaries)

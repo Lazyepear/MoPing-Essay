@@ -10,6 +10,7 @@ import webbrowser
 from werkzeug.serving import make_server
 
 from essay_grader import APP_NAME, APP_VERSION, create_app
+from essay_grader.updater import start_background_check
 
 HOST = "127.0.0.1"
 PORT_RANGE = range(5000, 5100)
@@ -47,6 +48,10 @@ def main() -> None:
     print(f"  服务地址：{url}")
     print("  关闭本窗口即可退出程序")
     print("=" * 58)
+
+    # 自动更新检查：后台线程请求 GitHub 最新 Release，有新版本时在控制台与页面提示。
+    # 可用 ESSAY_NO_UPDATE_CHECK=1 关闭；网络不通时静默跳过，不影响任何功能。
+    start_background_check()
 
     # 桌面使用默认自动打开；设置 ESSAY_NO_BROWSER=1 可供本地检查或自动化启动。
     if os.environ.get("ESSAY_NO_BROWSER") != "1":
